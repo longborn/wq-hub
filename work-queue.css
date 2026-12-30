@@ -1,0 +1,20 @@
+.wq-summary,.wq-line,.wq-types{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.wq-summary{width:100%;height:auto;text-align:left;justify-content:flex-start;margin:0 0 12px;padding:12px 18px;background:var(--panel);border:1px solid var(--line);color:var(--ink)}
+.wq-summary svg:last-child{margin-left:auto}.wq-summary b,.wq-entry[data-state=running] small:first-of-type{color:var(--green)}
+.wq-sheet{container-type:inline-size;font-variant-numeric:tabular-nums}
+.wq-line strong{font-size:18px;margin-right:auto}.wq-line input{flex:1;min-width:160px}
+.wq-types{margin:14px 0;gap:4px;border-bottom:1px solid var(--line)}
+.wq-types button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:10px;color:var(--muted)}
+.wq-types button[aria-pressed=true],.wq-types button:hover{color:var(--blue);border-color:var(--blue)}
+.wq-entry{display:grid;grid-template-columns:110px minmax(0,1fr) minmax(125px,.6fr) 125px;gap:14px;align-items:center;border-top:1px solid var(--line);padding:12px 6px;overflow-wrap:anywhere;line-height:1.55}
+.wq-sheet .wq-entry small{display:flex;align-items:center;gap:4px;margin:3px 0 0;font-size:12px;color:var(--muted)}
+.wq-entry[data-state=running]>div:first-child small{color:var(--green)}.wq-entry[data-state=running]{background:var(--soft)}
+.wq-entry button.text{padding:0}.wq-head{color:var(--muted);font-size:12px;background:var(--bg);padding-block:8px}
+@container(max-width:670px){.wq-head{display:none}.wq-entry{grid-template-columns:105px 1fr;gap:6px 12px}.wq-entry>div:nth-child(3){grid-column:2}.wq-entry>div:last-child{grid-column:1;grid-row:2;font-size:12px;color:var(--muted)}.wq-entry>div:last-child small{display:inline;margin-left:4px}}
+
+.pc-thresholds{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px;margin:10px 0;border:1px solid var(--line);border-radius:8px}
+.pc-thresholds label{display:flex;align-items:center;gap:6px}
+.pc-thresholds input[type=number]{width:88px;flex:none}
+.pc-thresholds small{flex-basis:100%;color:var(--muted)}
+.wq-entry[data-state=accepted]>div:first-child small{color:var(--green)}
+.wq-entry[data-state=rejected]>div:first-child small{color:#b42318}

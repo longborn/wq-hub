@@ -1,0 +1,46 @@
+"""Read-only browser QA of the running Hub. No requests for an operator prompt."""
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b=p.chromium.launch()
+    t=b.new_page(viewport={"width":1440,"height":1024})
+    errors=[]
+    t.on("pageerror",lambda e:errors.append(str(e)))
+    t.on("response",lambda r:errors.append(str(r.status)+r.url) if r.status>=400 else None)
+    t.goto("http://127.0.0.1:8765")
+    t.locator('td.mono').first.wait_for()
+    t.screenshot(path='data/dashboard.png')
+    def click(label):
+        t.get_by_text(label,exact=True).first.click(timeout=8000)
+    def close():
+        t.keyboard.press('Escape')
+    click('额度详情')
+    t.locator('.meter').first.wait_for()
+    print(t.locator('.drawer').inner_text()[:280])
+    close()
+    click('系统设置')
+    t.get_by_text('平台历史补全').wait_for()
+    close()
+    t.locator('aside button',has_text='提交篮子').click()
+    t.locator('.basket-bar').wait_for()
+    count=t.locator('.basket-item').count()
+    print('basket',count)
+    if count:
+        click('比较、互相关与覆盖')
+        t.locator('.drawer').get_by_text('季度覆盖差集').wait_for(timeout=60000)
+        print(t.locator('.drawer .contribution').all_inner_texts())
+        close()
+    click('Alpha 中心')
+    click('待复查')
+    t.locator('td.mono').first.click()
+    t.get_by_text('季度覆盖差集').wait_for()
+    close()
+    click('已提交')
+    click('未选 PPA')
+    click('已选')
+    t.locator('td.mono').first.wait_for()
+    click('研究任务')
+    click('新建任务')
+    click('结构化研究条件')
+    print('errors',errors)
+    assert not errors
+    b.close()

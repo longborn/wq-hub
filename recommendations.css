@@ -1,0 +1,13 @@
+.rec-link,.rec-heading,.rec-line,.rec-actions,.rec-tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rec-link{margin:14px 0;width:100%;padding:13px 18px;justify-content:flex-start;white-space:normal;text-align:left}
+.rec-link strong,.rec-link svg,.rec-id strong{color:var(--blue)}.rec-link svg{margin-left:auto}
+.rec-sheet{padding:22px 26px;overflow-wrap:anywhere}.rec-heading,.rec-line{justify-content:space-between}
+.rec-heading h2{font-size:20px;margin:0 0 3px}.rec-sheet p{margin:12px 0}.rec-balance{padding:12px 0;border-block:1px solid var(--line)}
+.rec-sheet summary{cursor:pointer;color:var(--blue);margin-top:10px;width:fit-content}.rec-sheet details p{max-width:76ch;color:var(--muted)}
+.rec-result{color:var(--green);font-weight:600}.rec-risk{color:#a15116}.dark .rec-risk{color:#f3b77c}
+.rec-tabs{border-bottom:1px solid var(--line);gap:4px}.rec-tabs button{border:0;border-radius:0;border-bottom:2px solid transparent;padding:10px 12px;color:var(--muted)}
+.rec-tabs button[aria-pressed=true]{border-color:var(--blue);color:var(--blue);font-weight:600}
+.rec-line{padding:16px 0;line-height:1.85}.rec-line+.rec-line{border-top:1px solid var(--line)}.rec-line>div:first-child{flex:1 1 430px;min-width:0}
+.rec-id .text{font-size:16px;font-weight:650;padding:0 8px 0 0}.rec-id b{margin-right:10px}.rec-id strong{margin-left:10px}
+.rec-sheet .rec-empty{padding:35px 0;text-align:center;color:var(--muted)}.rec-sheet button:focus-visible,.rec-link:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+@media(max-width:720px){.rec-sheet{padding:14px}.rec-tabs button{padding:8px 5px}.rec-actions{gap:6px}}

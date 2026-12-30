@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+requests
+numpy
+openpyxl
+mcp
+httpx
+psutil
+msgpack>=1.0
+
+tzdata
