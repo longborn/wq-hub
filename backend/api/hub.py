@@ -266,6 +266,8 @@ def view(c,a,pyr_ctx=None,coarse=None):
         a['passedAt']=proof.get('at') or (None if local else a['observed'])
         a['grade']=a.get('grade') or proof.get('grade')
         a['stage']='LOCAL_READY' if local else 'CHECK_PASSED'
+    if a['route']!='PPA' and not a['submitted']:
+        a['basketSC']=get(c,'basketSC:'+a['id'])
     a['recommended']=a['ready'] and a.get('flag') not in ('暂搁','待优化','待复查') and all(a['verdicts'].get(k)=='PASS' for k in ('project','robustness'))
     return a
 
@@ -608,7 +610,6 @@ def home():
         basket=[]
         for r in c.execute(prefix+' join basket b using(id) order by pos').fetchall():
             item=view(c,r,coarse=coarse)
-            if item['route']!='PPA':item['basketSC']=get(c,'basketSC:'+item['id'])
             item['readiness']=operator_ui.basket_readiness(c,dict(r))
             basket.append(item)
         stats=dict(c.execute("""select count(*) submitted,

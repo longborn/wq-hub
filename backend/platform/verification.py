@@ -508,7 +508,7 @@ def signal_status(c,a,d,*,submission=False):
     if recheck and (any(times.get(k,'')<recheck for k in ('details','check')) or
                     not current_evidence('check',times['check'],get(c,'poolChange','')) or
                     (route=='RA' and ('pc' not in times or not current_evidence('pc',times['pc'],'')))):
-        return times,dict(code='RECHECK',message='等待有效的篮子重验结果，请查看任务队列。',fix='check')
+        return times,dict(code='RECHECK',message='等待有效的重验结果，请查看任务队列。',fix='check')
     def retry(message):
         return times,dict(code='RECHECK',message=message,fix='check')
     if any(k not in times or times[k]>d.get('at','') for k in need):
@@ -972,13 +972,15 @@ def process_correlation_check(i,path,ppa):
     with connect() as c:assess(c,i)
 
 
-def finish_basket_check(c,i,tests):
+def finish_recheck(c,i,tests,scope):
     if any(t.get('result')=='FAIL' for t in tests):return
     sc=next((t for t in tests if t.get('name')=='SELF_CORRELATION'),{})
     if number(sc.get('value')) and sc['value']>=.7:return
     estimate=get(c,'basketSC:'+i,{})
     if sc.get('result')!='PASS' and estimate.get('value',-1)>=.7:return
-    if not c.execute('select 1 from basket where id=?',(i,)).fetchone():return
+    if scope!='pool' and not c.execute('select 1 from basket where id=?',(i,)).fetchone():return
+    if i in dispatched_ids(c):return
+    if not c.execute("select 1 from alpha where id=? and route='RA' and submitted is null and coalesce(stage,'') not in ('PARKED','RETIRED','SUBMITTED')",(i,)).fetchone():return
     if c.execute('select 1 from pc_outcome where id=? and discarded',(i,)).fetchone():return
     # enqueue reuses fresh ProdCorr and merges concurrent jobs.
     enqueue(c,i,kinds=['pc'])
@@ -1040,9 +1042,9 @@ def _process_job(j):
                 c.execute('insert or replace into evidence values(?,?,?,?,?,?)',v)
                 c.execute('insert into history values(?,?,?,?,?,?)',v)
                 if k=='check' and ok:route_pc(c,i)
-                if k=='check' and j['route']=='RA' and get(c,'basketReview:'+i):
+                if k=='check' and j['route']=='RA' and (scope:=get(c,'basketReview:'+i)):
                     c.execute('delete from kv where k=?',('basketReview:'+i,))
-                    if ok:finish_basket_check(c,i,tests)
+                    if ok:finish_recheck(c,i,tests,scope)
                 if k in SLOW_KINDS:finish_pc(c,i,k,ok,env)
         if end and k not in ('pnl','yearly'):
             with connect() as c:assess(c,i)

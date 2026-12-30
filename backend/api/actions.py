@@ -266,27 +266,44 @@ def recheck_basket(c,ids):
     wanted=set(ids)
     rows=[a for a in rows if a['id'] in wanted and a['route'] in ROUTES]
     if len(rows)!=len(ids):raise HTTPException(409,'篮子已更新，请刷新后重验')
+    return queue_rechecks(c,rows,'basket')
+
+
+def recheck_candidates(c):
+    ids=set(platform_candidates(c)) | pc_candidates(c)
+    rows=c.execute('''select id,region,route from alpha
+        where id in (select value from json_each(?)) order by id''',(js(sorted(ids)),)).fetchall()
+    return queue_rechecks(c,rows,'pool')
+
+
+def queue_rechecks(c,rows,scope):
     estimates=basket_sc(c,rows)
     c.execute('begin immediate')
     sent=dispatched_ids(c)
+    active=(set(platform_candidates(c)) | pc_candidates(c) if scope=='pool'
+            else {r[0] for r in c.execute('select id from basket')})
     queued=0
     for a in rows:
         i=a['id']
-        if i in sent or not c.execute('select 1 from basket where id=?',(i,)).fetchone():continue
+        if i in sent or i not in active:continue
         if i in estimates:put(c,'basketSC:'+i,estimates[i])
         if c.execute("select 1 from jobs where id=? and kind='check' and state='QUEUED'",(i,)).fetchone():continue
         if enqueue(c,i,kinds=['details','check'],force=True):
             queued+=1
             put(c,'basketRecheckAt:'+i,now())
-            if a['route']=='RA':put(c,'basketReview:'+i,True)
+            if a['route']=='RA':put(c,'basketReview:'+i,scope)
             elif a['route'] in SA_ROUTES:put(c,'saPending:'+i,dict(full=True,basket=True))
     high=sum(r.get('value',-1)>=.7 for r in estimates.values())
     matched=sum(bool(r['matched']) for r in estimates.values())
-    return dict(message=f'本地 SC 可比 {matched} 条，超限 {high} 条；新增重验 {queued} 条，已排队或跳过 {len(ids)-queued} 条',queued=queued)
+    return dict(message=f'共 {len(rows)} 条，本地 SC 可比 {matched} 条，超限 {high} 条；新增重验 {queued} 条，已排队或跳过 {len(rows)-queued} 条',
+                total=len(rows),queued=queued,matched=matched,high=high)
 
 
 @app.post('/api/checks')
 def checks(b:dict,req:Request):
+    if b.get('mode')=='pool':
+        if req.state.agent:raise HTTPException(403,'请在候选池中发起重验')
+        with connect() as c:return recheck_candidates(c)
     ids=list(dict.fromkeys(b['ids']))
     if len(ids)>50:raise HTTPException(400,'最多 50 条')
     mode=b.get('mode') or 'check'

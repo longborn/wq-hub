@@ -23,6 +23,28 @@ class QueueTests(unittest.TestCase):
         store.setup()
         self.client=TestClient(actions.app,headers={'x-hub':actions.token})
 
+    def test_pool_recheck_crosses_pages_without_basket(self):
+        with store.connect() as c:
+            for n in range(54):
+                i=f'MOCK{n:03d}'
+                route='RA' if n<51 else 'SA_NOT_OWN'
+                c.execute("insert into alpha(id,route,region) values(?,?,'USA')",(i,route))
+                c.execute("insert into screen_result values(?,?,1,'CORRELATED')",(i,i))
+                c.execute("insert into pc_outcome values(?,?,.3,?,null,null,0)",(i,route,store.now()))
+            c.execute("update alpha set stage='RETIRED' where id='MOCK053'")
+        with patch.object(actions,'returns',return_value={}):
+            response=self.client.post('/api/checks',json=dict(mode='pool'))
+            self.assertEqual(response.json()['queued'],53)
+            self.assertEqual(self.client.post('/api/checks',json=dict(mode='pool')).json()['queued'],0)
+        with store.connect() as c:
+            self.assertFalse(c.execute('select 1 from basket').fetchone())
+            self.assertFalse(c.execute("select 1 from jobs where kind='pc' or id='MOCK053'").fetchone())
+            self.assertEqual(c.execute("select count(*) from jobs where kind='check'").fetchone()[0],53)
+            self.assertTrue(store.get(c,'saPending:MOCK051')['full'])
+            for i,result in [('MOCK001','FAIL'),('MOCK002','PASS')]:
+                verification.finish_recheck(c,i,[dict(name='SELF_CORRELATION',result=result)],store.get(c,'basketReview:'+i))
+            self.assertEqual([x[0] for x in c.execute("select id from jobs where kind='pc'")],['MOCK002'])
+
     def test_basket_sc_first(self):
         from unittest.mock import Mock
         ids=['HIGH1','CACHE1','NEED1','SUPER1','POWER1']
