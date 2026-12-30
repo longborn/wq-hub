@@ -29,3 +29,12 @@ description-ai.json
 campaign-rules.json
 *.local.*
 *.pyc
+
+docs/internal/
+*.sqlite3-*
+*.bak
+*.env
+*.p12
+*.crt
+*.token
+*.local

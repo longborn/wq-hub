@@ -42,7 +42,7 @@ workspace/
     └── runs/                 # 回测批次与结果
 ~~~
 
-Hub 直接导入研究项目的 Python 模块。可从 [storehub.py](storehub.py)、[verification.py](verification.py) 和 [screening.py](screening.py) 查看所需接口。请先按研究项目自己的说明安装依赖并配置 BRAIN 登录方式。
+Hub 直接导入研究项目的 Python 模块。可从 [storehub.py](backend/storage/storehub.py)、[verification.py](backend/platform/verification.py) 和 [screening.py](backend/research/screening.py) 查看所需接口。请先按研究项目自己的说明安装依赖并配置 BRAIN 登录方式。
 
 ## 快速开始
 
@@ -51,7 +51,7 @@ Hub 直接导入研究项目的 Python 模块。可从 [storehub.py](storehub.py
 在上述 `workspace` 目录中执行：
 
 ~~~powershell
-git clone https://github.com/longborn/wq-hub.git
+git clone https://github.com/OWNER/wq-hub.git  # 将 OWNER 替换为仓库所有者
 cd wq-hub
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -67,7 +67,7 @@ npm run build
 ~~~powershell
 $env:WQ_SOURCE = (Resolve-Path ..\research).Path
 $env:WQ_ACCOUNT = 'YOUR_ACCOUNT_ID'
-python -X utf8 -c "import actions; print('Hub imports OK')"
+python -X utf8 -c "from backend.api import actions; print('Hub imports OK')"
 ~~~
 
 将 `YOUR_ACCOUNT_ID` 换成与研究项目登录账户一致的 BRAIN 用户 ID。它用于选择本地数据库和核对账户身份。以上环境变量只在当前终端及其子进程中有效。
@@ -168,13 +168,13 @@ python -X utf8 serve.py
 可在设置中触发备份，也可以在配置好环境的终端中执行：
 
 ~~~powershell
-python snapshots.py
+python -m backend.storage.snapshots
 ~~~
 
 保存备份时请同时保留清单与数据块。恢复时指定清单文件和一个全新目录，核对结果后再切换 `WQ_DATA`：
 
 ~~~powershell
-python snapshots.py "路径/备份.manifest" "路径/新恢复目录"
+python -m backend.storage.snapshots "路径/备份.manifest" "路径/新恢复目录"
 ~~~
 
 ## 常见问题
@@ -187,6 +187,40 @@ python snapshots.py "路径/备份.manifest" "路径/新恢复目录"
 | PC 长时间等待 | 查看下一次查询时间、限流信息和平台回执。平台计算中可能返回 HTTP 200 和空结果 |
 | 推荐为空 | 检查提交池同步时间、候选证据、可用额度和篮子占用，再查看推荐页的阻断原因 |
 
+## 项目结构
+
+~~~text
+backend/
+├── api/          # FastAPI 路由、启动与后台调度
+├── platform/     # 账户同步、平台终验、描述和人工操作
+├── research/     # 粗筛、相关性、覆盖、倍率与推荐
+├── storage/      # SQLite、字段目录与增量备份
+└── tasks/        # 任务验收、复盘、执行器心跳与队列
+frontend/src/
+├── main.tsx      # React 入口
+├── components/   # 共享面板
+├── features/     # 任务、推荐和队列，功能样式放在相应目录
+└── styles/       # 全局样式
+tests/            # 后端隔离测试
+scripts/          # 维护、页面检查与发布检查
+~~~
+
+### 从平铺目录升级
+
+保留根目录的 `serve.py`、`bridge.py` 和 Windows 启动入口，原有 `data/` 与 `logs/` 路径继续使用。更新后在根目录运行 `npm run build` 并重启服务。外部 Python 脚本应使用包导入，例如 `from backend.storage import storehub`。维护命令也从仓库根目录运行：
+
+| 操作 | 命令 |
+| --- | --- |
+| 备份 | `python -m backend.storage.snapshots` |
+| 补全字段目录 | `python -m scripts.load_catalog` |
+| 检查运行中的页面 | `python -m scripts.smoke` 或 `python -m scripts.check_ui`，需 Playwright 和 Chromium |
+| 运行隔离测试 | `python -m unittest -q` |
+| 检查公开快照 | `python scripts/check_public.py --private-data "<本机数据目录>"` |
+
+### 代码更新与公开发布
+
+每次代码变更都应同步 README。发布时在独立公开目录中审阅变更，并在本地核对 Git 暂存区、私有标识、提交元数据和历史范围；通过检查后同步 GitHub。扫描程序只读取本机文件和 Git 对象。完整流程见 [AGENTS.md](AGENTS.md)。
+
 ## 开发与验证
 
 ~~~powershell
@@ -194,4 +228,4 @@ python -X utf8 -m unittest -q
 npm run build
 ~~~
 
-后端入口为 [serve.py](serve.py)，API 路由见 [hub.py](hub.py) 和 [actions.py](actions.py)。任务验收位于 [task_acceptance.py](task_acceptance.py)，执行器监控位于 [mining_watch.py](mining_watch.py)，推荐逻辑位于 [recommendations.py](recommendations.py)。前端从 [src.tsx](src.tsx) 进入。
+后端入口为 [serve.py](serve.py)，API 路由见 [hub.py](backend/api/hub.py) 和 [actions.py](backend/api/actions.py)。任务验收位于 [task_acceptance.py](backend/tasks/task_acceptance.py)，执行器监控位于 [mining_watch.py](backend/tasks/mining_watch.py)，推荐逻辑位于 [recommendations.py](backend/research/recommendations.py)。前端从 [main.tsx](frontend/src/main.tsx) 进入。

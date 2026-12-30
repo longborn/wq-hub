@@ -1,0 +1,207 @@
+import sqlite3
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from unittest.mock import patch
+from pathlib import Path
+from fastapi.testclient import TestClient
+from backend.api import actions
+from backend.storage import storehub as store
+from backend.platform import verification
+from backend.tasks import work_queue as queue
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        for obj,k,v in [(store,'DB',root/'hub.sqlite'),(store,'STATE',root),(queue,'workflows',lambda:[]),
+                        (verification,'_inflight',set())]:
+            p=patch.object(obj,k,v);p.start();self.addCleanup(p.stop)
+        store.setup()
+        self.client=TestClient(actions.app,headers={'x-hub':actions.token})
+
+    def test_ppa_correlation_without_description(self):
+        from unittest.mock import Mock
+        from backend.platform import operator_ui
+        v=verification
+        i='PPA123'
+        with store.connect() as c:
+            store.ingest(c,dict(id=i,route='PPA',expression='rank(close)',settings={}), 'test')
+            c.execute("insert into screen_result values(?,?,1,'SCREEN')",(i,i))
+            c.execute("insert into screen_audit values(?,'passed','{}')",(i,))
+        for value in (.42,.50):
+            with store.connect() as c:v.enqueue(c,i,kinds=['pc'])
+            if value<.5:
+                with store.connect() as c:c.execute('delete from screen_result where id=?',(i,))
+            r=Mock(status_code=200,content=b'{}',headers={})
+            r.json.return_value={'max':value}
+            with patch.object(v,'remote',return_value=r) as call:
+                v.process_job(v.claim_job(['check']))
+                call.assert_called_once_with('/alphas/PPA123/correlations/power-pool')
+            with store.connect() as c:
+                self.assertEqual(i in v.platform_candidates(c), value<.5)
+                self.assertEqual(store.get(c,'ppaPPC:'+i)['value'],value)
+                self.assertIsNone(c.execute('select state from evidence').fetchone())
+                rd=operator_ui.basket_readiness(c,actions.single(c,i))
+                self.assertEqual(rd['ok'],value<.5)
+                if value<.5:self.assertTrue(rd['materials'])
+                else:self.assertEqual(rd['blockers'][0]['code'],'PPC_LIMIT')
+            item=next(queue.queries(time.time()))
+            self.assertEqual(item['state'],'done' if value<.5 else 'failed')
+            self.assertIn('PPC',item['note'])
+
+    def test_sa_poll_and_partial_result(self):
+        from unittest.mock import Mock
+        v=verification
+        with store.connect() as c:
+            c.execute("insert into alpha(id,route) values('SA123','SA_OWN')")
+            c.execute("insert into screen_result values('SA123','SA123',1,'SCREEN')")
+            v.enqueue(c,'SA123',kinds=['pc'])
+        r=Mock(status_code=200,content=b'',headers={})
+        sc=Mock(status_code=200,content=b'{}',headers={})
+        sc.json.return_value={'max':.41}
+        with patch.object(v,'STATE',store.STATE),patch.object(v,'remote',side_effect=lambda path:sc if path.endswith('/self') else r) as call:
+            for expected in (15,30,60,120,250):
+                if expected==250:r.headers={'Retry-After':'250'}
+                v.process_job(v.claim_job(['check']))
+                with store.connect() as c:
+                    due=c.execute('select due from jobs').fetchone()[0]
+                    self.assertAlmostEqual(due-time.time(),expected,delta=2)
+                    c.execute('update jobs set due=0')
+                    pending=store.get(c,'saPending:SA123')
+                    pending.pop('pcDue')
+                    store.put(c,'saPending:SA123',pending)
+            r.headers={}
+            r.content=b'{}'
+            r.json.return_value={'max':.52}
+            v.process_job(v.claim_job(['check']))
+            paths=[x.args[0] for x in call.call_args_list]
+            self.assertEqual(paths.count('/alphas/SA123/correlations/self'),1)
+            self.assertEqual(paths.count('/alphas/SA123/correlations/prod'),6)
+            with store.connect() as c:
+                self.assertEqual(c.execute('select pc from pc_outcome').fetchone()[0],.52)
+                self.assertEqual(store.get(c,'saSC:SA123')['value'],.41)
+                self.assertEqual(c.execute('select state from jobs').fetchone()[0],'DONE')
+                self.assertIsNone(c.execute('select state from evidence').fetchone())
+        checks=[dict(name='PROD_CORRELATION',result='PENDING'),dict(name='COMBO_DESCRIPTION_LENGTH',result='FAIL')]
+        self.assertEqual(v.sa_result(checks)[0],'QUEUED')
+        checks[0].update(result='PASS',value=.52)
+        self.assertEqual(v.sa_result(checks)[0],'DONE')
+        checks.append(dict(name='SELF_CORRELATION',result='FAIL',value=.707))
+        self.assertEqual(v.sa_result(checks)[0],'FAILED')
+
+    def test_sa_timeout_and_endpoint_backoff(self):
+        from unittest.mock import Mock
+        v=verification
+        with store.connect() as c:
+            c.execute("insert into alpha(id,route) values('SA123','SA_OWN')")
+            v.enqueue(c,'SA123',kinds=['check'])
+            c.execute("insert into sa_poll values('SA123',?,1,null,12)",(time.time()-3601,))
+        self.assertIsNone(v.claim_job(['check']))
+        with store.connect() as c:
+            self.assertAlmostEqual(c.execute('select due from jobs').fetchone()[0]-time.time(),7200,delta=4)
+        for _ in range(2):v.note_rate_limit('/alphas/SA123/check',Mock(headers={'Retry-After':'7'}))
+        with store.connect() as c:
+            self.assertGreater(v.cooldown_until(c,'check')-time.time(),115)
+            self.assertEqual(v.cooldown_until(c,'submit'),0)
+            c.execute('update jobs set due=0')
+        self.assertIsNone(v.claim_job(['check']))
+
+    def test_receipts_and_synced_submissions(self):
+        from backend.platform import operator_ui
+        operator_ui.init()
+        with store.connect() as c:
+            for i in ('SYNC1','DONE1'):
+                store.ingest(c,dict(id=i,status='ACTIVE',dateSubmitted=store.now()),'test',asset=True)
+            for i,state in [('DONE1','VERIFIED'),('STOP1','NOT_SENT'),('WAIT1','UNCERTAIN')]:
+                at='2020-01-01T00:00:00Z' if i=='WAIT1' else store.now()
+                c.execute("insert into intents values(?,?,'submit',?,?, '{}','test')",(i,i,at,state))
+            self.assertEqual(store.dispatched_ids(c),{'DONE1','WAIT1'})
+        rows=list(queue.submissions(queue.queue_day()))
+        self.assertEqual(len(rows),4)
+        self.assertEqual({x['alpha']:x['state'] for x in rows},
+                         dict(SYNC1='accepted',DONE1='accepted',STOP1='unsent',WAIT1='attention'))
+
+    def test_resume_scope(self):
+        from backend.tasks import mining_watch as watch
+        def batch(key,state='QUEUED',location=None,actor='miner'):
+            return dict(key=key,state=state,location=location,next_at=0,
+                        metadata=store.js(dict(hub_task_id='T-1',hub_actor=actor,route='RA')))
+        rows=[batch('new'),batch('reserved'),batch('other',actor='someone'),
+              batch('fetch','FETCH_PENDING','location'),batch('unsafe','UNCERTAIN'),
+              batch('incomplete','RUNNING'),batch('unknown','FETCH_PENDING','location')]
+        self.assertEqual(watch.scoped(rows,'T-1','miner',{'reserved','fetch','unsafe','incomplete'}),{'new','fetch'})
+
+    def test_rate_retry_once_per_rejection(self):
+        from backend.tasks import mining_watch as watch
+        from contextlib import closing
+        with closing(sqlite3.connect(store.STATE/'queue.sqlite3')) as db, db:
+            db.execute('create table batches(key,state,reason,location,booked_day,next_at,metadata,payload)')
+            meta=store.js(dict(hub_task_id='T-1',hub_actor='miner',route='RA'))
+            db.execute("insert into batches values('b','QUEUED','Concurrency/rate limit',null,null,?,?, '[{}]')",(time.time()-1,meta))
+        with store.connect() as c:
+            args=(c,'T-1','miner',dict(batch='b',received=0,n=1),1)
+            self.assertTrue(watch.retry_reservation(*args))
+            self.assertFalse(watch.retry_reservation(*args))
+
+    def test_mining_readonly(self):
+        db=sqlite3.connect(store.STATE/'queue.sqlite3')
+        self.addCleanup(db.close)
+        db.execute('create table batches(key,state,updated,next_at,metadata,payload)')
+        for i,at in enumerate([store.now(),'2001-01-01T00:00:00Z',None]):
+            db.execute('insert into batches values(?,?,?,?,?,?)',(str(i),'RUNNING',at,0,'{"family":"pc_test"}','[{}]'))
+        db.commit()
+        data=self.client.get('/api/work-queue').raise_for_status().json()
+        self.assertEqual(data['live'],{'mine':1})
+        self.assertEqual(len(data['items']),1)
+        self.assertEqual(db.execute("select count(*) from batches where state='RUNNING'").fetchone()[0],3)
+
+    def test_beijing_midnight_keeps_live_work_and_receipts(self):
+        before='2026-12-25T15:59:59Z'
+        after='2026-12-25T16:00:00Z'
+        clock=datetime.fromisoformat(after.replace('Z','+00:00')).timestamp()
+        db=sqlite3.connect(store.STATE/'queue.sqlite3')
+        self.addCleanup(db.close)
+        db.execute('create table batches(key,state,updated,next_at,metadata,payload)')
+        db.executemany("insert into batches values(?,?,?,0,'{}','[]')",[
+            ('expired','QUEUED','2026-12-19T15:59:59Z'),('old','QUEUED','2026-12-19T16:00:00Z'),('fresh','QUEUED',after),('live','RUNNING',before),
+            ('stale','RUNNING','2026-12-25T08:00:00Z'),('paused','PAUSED_RESEARCH',before)])
+        db.commit()
+        with store.connect() as c:
+            for i,kind,state,at in [('RA001','pc','DONE',before),('RA002','pc','DONE',after),
+                                    ('RA003','check','UNKNOWN',before),('RA004','pnl','QUEUED',before)]:
+                store.ingest(c,dict(id=i,route='RA',expression='rank(close)'), 'test')
+                c.execute("insert into jobs values(?,?,?,1,0,1,'')",(i,kind,state))
+                c.execute("insert into evidence values(?,?,?,'COMPLETE',.3,'{}')",(i,kind,at))
+                if kind=='pc':store.put(c,'auto_pc:'+i,dict(kind=kind))
+        with patch.object(store,'now',return_value=before),queue.screening('昨日筛选'):pass
+        with patch.object(queue.time,'time',return_value=clock):
+            full=queue.snapshot()
+            self.assertEqual(full['day'],'2026-12-26')
+            self.assertEqual({x['key'] for x in full['items'] if x['kind']!='screen'},
+                             {'batch:old','batch:paused','batch:stale','job:RA001:pc','job:RA003:check','batch:fresh','batch:live','job:RA002:pc','job:RA004:pnl'})
+            self.assertIn('昨日筛选',[x['name'] for x in full['items']])
+            self.assertEqual(full['counts'],queue.snapshot(True)['counts'])
+            home=actions.home()
+            self.assertEqual(home['stats']['autoPC']['done'],1)
+            self.assertEqual(home['queueSummary']['unknown'],0)
+            self.assertEqual({j['id'] for j in home['jobs']},{'RA002','RA004'})
+        with store.connect() as c:
+            self.assertEqual(c.execute("select val from evidence where id='RA001'").fetchone()[0],.3)
+
+    def test_status_and_screen(self):
+        with store.connect() as c:
+            store.ingest(c,dict(id='RA001',route='RA',expression='rank(close)',settings={}), 'test')
+            verification.enqueue(c,'RA001')
+            c.execute("update jobs set due=? where kind='details'",(time.time()+120,))
+        verification.claim_job(['pc'])
+        with queue.screening('筛选测试'):
+            data=self.client.get('/api/work-queue?compact=true').raise_for_status().json()
+            self.assertNotIn('items',data)
+            self.assertEqual(data['live'],{'screen':1,'pc':1})
+        data=queue.snapshot()
+        self.assertTrue(data['warnings'])
+        self.assertEqual({x['kind']:x['state'] for x in data['items']},dict(pc='running',check='queued',data='waiting',screen='done'))
