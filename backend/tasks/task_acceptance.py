@@ -104,7 +104,8 @@ def match(c,a,r,item):
     if any(k in r and st.get(k)!=r[k] for k in ('region','delay','universe')):return '地区、Delay 或 Universe 不符'
     decision=get(c,'decision:'+i,{})
     outcome=c.execute('select * from pc_outcome where id=? and route=?',(i,a['route'])).fetchone()
-    if outcome and outcome['discarded']:return 'PC 超限'
+    if outcome and outcome['discarded']:
+        return 'SC 超限' if get(c,'rejectedSC:'+i,{}).get('route')==a['route'] else 'PC 超限'
     item['grade']=(outcome and outcome['grade']) or decision.get('grade') or a['grade']
     item['corr']=outcome['pc'] if outcome else decision.get('ppc' if a['route']=='PPA' else 'pc')
     local=verify.local_signals(c,i).get(i) if outcome or a['route']=='PPA' else None

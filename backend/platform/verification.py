@@ -304,9 +304,11 @@ def route_pc(c,i):
     previous=c.execute('select * from pc_outcome where id=? and route=?',(i,route)).fetchone()
     if previous:readings.insert(0,(previous['at'],previous['pc']))
     valid_readings=[(at or '',v) for at,v in readings if number(v)]
-    if not valid_readings:return
-    at,pc=max(reversed(valid_readings),key=lambda x:x[0])
-    discard=pc>=.7
+    sc=get(c,'rejectedSC:'+i,{})
+    sc_failed=sc.get('route')==route
+    if not valid_readings and not sc_failed:return
+    at,pc=max(reversed(valid_readings),key=lambda x:x[0],default=(sc.get('at'),None))
+    discard=sc_failed or pc>=.7
     proof=prior_pass(c,a)
     auto=get(c,'auto_pc:'+i,{}).get('route')==route
     if not discard and not proof and not (a['phase'] or auto or (previous and previous['discarded'] and a['pc_at'])):
@@ -323,7 +325,10 @@ def route_pc(c,i):
         phase='PLATFORM' if proof or a['phase']=='PLATFORM' else 'CORRELATED'
         c.execute("""insert into screen_result values(?,?,1,?)
             on conflict(id) do update set phase=excluded.phase""",(i,i,phase))
-    if not previous or previous['pc']!=pc:
+    if sc_failed:
+        if not previous or not previous['discarded']:
+            event(c,'SC 废弃',i,sc)
+    elif not previous or previous['pc']!=pc:
         event(c,'PC 废弃' if discard else 'PC 通过',i,dict(pc=pc,grade=grade,route=route))
 
 
@@ -476,6 +481,9 @@ def signal_status(c,a,d,*,submission=False):
     if local:return ({'pc':local['at']} if local.get('at') else {}),None
     if get(c,'descriptionChanged:'+i):return {},dict(code='RECHECK',message='描述已更新，等待重新终验',fix='check')
     if c.execute('select 1 from pc_outcome where id=? and route=? and discarded',(i,route)).fetchone():
+        sc=get(c,'rejectedSC:'+i,{})
+        if sc.get('route')==route:
+            return {},dict(code='SC_DISCARDED',message=sc['reason'],fix=None)
         return {},dict(code='PC_DISCARDED',message='PC ≥ 0.7，已移至废弃区。',fix=None)
     proof=prior_pass(c,a)
     if proof:

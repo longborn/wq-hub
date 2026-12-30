@@ -248,11 +248,17 @@ def view(c,a,pyr_ctx=None,coarse=None):
     if outcome and not a['submitted'] and a['stage'] not in ('RETIRED','PARKED','SUBMITTED'):
         a.update(pc=outcome['pc'],pcAt=outcome['at'],pcGrade=outcome['grade'],originalGrade=a.get('grade'),
                  grade=outcome['grade'] or a.get('grade'),vf=outcome['vf'] or a['vf'])
-        if outcome['discarded']:a['stage']='PC_DISCARDED'
+        if outcome['discarded']:
+            a['stage']='PC_DISCARDED'
+            for kind in ('PC','SC'):
+                failure=get(c,'rejected'+kind+':'+a['id'],{})
+                if failure.get('route')==a['route'] and failure.get('reason'):
+                    a['rejection']=failure
+                    if kind=='SC':a.update(stage='SC_DISCARDED',sc=failure['value'])
         elif not proof:a['stage']='WAIT_CHECK'
     local=local_signals(c,a['id']).get(a['id']) if screen else None
     a['localReady']=bool(local)
-    a['ready']=bool(not a['submitted'] and a['id'] not in dispatched_ids(c) and a['stage'] not in ('RETIRED','PARKED','SUBMITTED','PC_DISCARDED')
+    a['ready']=bool(not a['submitted'] and a['id'] not in dispatched_ids(c) and a['stage'] not in ('RETIRED','PARKED','SUBMITTED','PC_DISCARDED','SC_DISCARDED')
                     and a['route'] in ROUTES and (local or proof or (decision and not signal_status(c,a,decision,submission=True)[1])))
     if a['route']=='PPA' and number(a['ppc']) and a['ppc']>=cfg['project_gates']['PPA']['power_pool_correlation_lt']:
         a['ready']=False

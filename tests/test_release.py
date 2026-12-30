@@ -68,6 +68,26 @@ class Release(unittest.TestCase):
         v.note_rate_limit('/alphas/DEMO1/check',Mock(headers={'X-RateLimit-Scope':'account'}))
         with st.connect() as c:self.assertGreater(v.cooldown_until(c,'details'),st.time.time())
 
+    def test_sc_receipt_removes_candidate_and_preserves_pc(self):
+        from backend.api import hub
+        i='MOCKSC'
+        with st.connect() as c:
+            st.ingest(c,dict(id=i,route='SA_NOT_OWN',metrics={},settings={}), 'test')
+            c.execute("insert into basket values(?,1)",(i,))
+            c.execute("insert into pc_outcome values(?,'SA_NOT_OWN',.31,?,null,null,0)",(i,st.now()))
+            c.execute("insert into intents values('mock',?,'submit',?,'DISPATCHING','{}','')",(i,st.now()))
+        res=Mock(status_code=403)
+        res.json.return_value={'is':dict(checks=[dict(name='SELF_CORRELATION',result='FAIL',value=.75,limit=.7)],
+                                         selfCorrelated=dict(records=[['OTHER1']]))}
+        with patch.object(op,'remote',return_value=res):op.check_receipt('mock',i)
+        with st.connect() as c:
+            v.sync_pc_outcomes(c)
+            self.assertFalse(c.execute('select 1 from basket where id=?',(i,)).fetchone())
+            self.assertNotIn(i,v.platform_candidates(c))
+            item=hub.view(c,c.execute(hub.prefix+' where a.id=?',(i,)).fetchone())
+            self.assertEqual((item['stage'],item['pc'],item['sc'],item['ready']),('SC_DISCARDED',.31,.75,False))
+            self.assertIn('OTHER1',item['rejection']['reason'])
+
     def test_submission_polling(self):
         from backend.tasks import work_queue as queue
         def seed(ref):

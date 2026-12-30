@@ -356,27 +356,29 @@ def preview(i,action):
     target=tags+[TAG] if action=='add' else [t for t in tags if t!=TAG] if action=='remove' else tags
     return dict(account=ACCOUNT,id=i,action=action,modified=x.get('dateModified'),old=tags,new=target,**review)
 
-def rejected_pc(c,i,res):
+def rejected_correlations(c,i,res):
     from backend.platform.verification import route_pc, number
     try:body=res.json()
     except ValueError:return
     data=body.get('is') if isinstance(body,dict) else None
     if not isinstance(data,dict):return
+    row=c.execute('select route from alpha where id=?',(i,)).fetchone()
+    if not row or row[0] not in ('RA',*SA_ROUTES):return
+    changed=False
     for t in data.get('checks') or []:
-        if not isinstance(t,dict) or t.get('name')!='PROD_CORRELATION' or t.get('result')!='FAIL':continue
+        if not isinstance(t,dict) or t.get('result')!='FAIL':continue
+        key={'SELF_CORRELATION':'rejectedSC:', 'PROD_CORRELATION':'rejectedPC:'}.get(t.get('name'))
         value=t.get('value')
-        if not number(value) or value<.7:continue
-        row=c.execute('select route from alpha where id=?',(i,)).fetchone()
-        if row and row[0] in ('RA',*SA_ROUTES):
-            put(c,'rejectedPC:'+i,dict(at=now(),value=value,route=row[0]))
-            route_pc(c,i)
-        return
+        if not key or not number(value) or value<.7:continue
+        put(c,key+i,dict(at=now(),value=value,route=row[0],reason=receipt_failure(res)))
+        changed=True
+    if changed:route_pc(c,i)
 
 
 def record(ref,state,reason,submission=None):
     with connect() as c:
         c.execute("update intents set state=?,reason=? where ref=? and state!='VERIFIED'",(state,reason,ref))
-        if state=='REJECTED' and submission:rejected_pc(c,*submission)
+        if state=='REJECTED' and submission:rejected_correlations(c,*submission)
         if state=='UNCERTAIN':
             c.execute("delete from basket where id in (select id from intents where ref=? and action='submit')",(ref,))
         event(c,state,ref,reason,'本机操作台')
@@ -416,7 +418,7 @@ def check_receipt(ref,i):
             reason=f'HTTP {res.status_code} · {failure}'
             if c.execute("update intents set state='REJECTED',reason=? where ref=? and id=? and action='submit' and state in ('DISPATCHING','UNCERTAIN')",(reason,ref,i)).rowcount:
                 event(c,'回执',ref,dict(status=res.status_code,method='GET',at=now(),message=failure))
-                rejected_pc(c,i,res)
+                rejected_correlations(c,i,res)
                 event(c,'REJECTED',ref,reason)
         return False,res
     if res.status_code in (201,202,429) or res.headers.get('Retry-After') is not None:
