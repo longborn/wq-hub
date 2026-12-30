@@ -241,11 +241,58 @@ def personal_batch(b:dict):
         event(c,'批量个人标记',str(updated),{k:v for k,v in b.items() if k!='ids'},'本人')
     return {'updated':updated,'skipped':skipped,'message':f'已批量更新 {updated} 条'+(f'（跳过 {skipped} 条）' if skipped else '')}
 
+def basket_sc(c,rows):
+    # Compare only cached daily PnL, independently of official evidence.
+    result={}
+    for region in {a['region'] for a in rows if a['region'] and a['route']!='PPA'}:
+        left={a['id']:returns(c,a['id']) for a in rows if a['region']==region and a['route']!='PPA'}
+        pool=[r[0] for r in c.execute("""select id from alpha where region=? and submitted is not null
+            and json_extract(asset,'$.status')='ACTIVE'""",(region,))]
+        for i in left:result[i]=dict(total=len(pool),matched=0,at=now())
+        if not any(left.values()):continue
+        for start in range(0,len(pool),100):
+            right={j:returns(c,j) for j in pool[start:start+100]}
+            for i,j,value,days in analytics.vectorized_corrs(left,right,digits=None):
+                r=result[i]
+                r['matched']+=1
+                if value>r.get('value',-2):r.update(value=value,other=j,days=days)
+    return result
+
+
+def recheck_basket(c,ids):
+    rows=c.execute("""select a.id,a.region,a.route from basket b join alpha a using(id)
+        where a.submitted is null and coalesce(a.stage,'') not in ('RETIRED','PARKED','SUBMITTED')
+        and not exists(select 1 from pc_outcome o where o.id=a.id and o.route=a.route and o.discarded)""").fetchall()
+    wanted=set(ids)
+    rows=[a for a in rows if a['id'] in wanted and a['route'] in ROUTES]
+    if len(rows)!=len(ids):raise HTTPException(409,'篮子已更新，请刷新后重验')
+    estimates=basket_sc(c,rows)
+    c.execute('begin immediate')
+    sent=dispatched_ids(c)
+    queued=0
+    for a in rows:
+        i=a['id']
+        if i in sent or not c.execute('select 1 from basket where id=?',(i,)).fetchone():continue
+        if i in estimates:put(c,'basketSC:'+i,estimates[i])
+        if c.execute("select 1 from jobs where id=? and kind='check' and state='QUEUED'",(i,)).fetchone():continue
+        if enqueue(c,i,kinds=['details','check'],force=True):
+            queued+=1
+            put(c,'basketRecheckAt:'+i,now())
+            if a['route']=='RA':put(c,'basketReview:'+i,True)
+            elif a['route'] in SA_ROUTES:put(c,'saPending:'+i,dict(full=True,basket=True))
+    high=sum(r.get('value',-1)>=.7 for r in estimates.values())
+    matched=sum(bool(r['matched']) for r in estimates.values())
+    return dict(message=f'本地 SC 可比 {matched} 条，超限 {high} 条；新增重验 {queued} 条，已排队或跳过 {len(ids)-queued} 条',queued=queued)
+
+
 @app.post('/api/checks')
 def checks(b:dict,req:Request):
     ids=list(dict.fromkeys(b['ids']))
     if len(ids)>50:raise HTTPException(400,'最多 50 条')
     mode=b.get('mode') or 'check'
+    if mode=='basket':
+        if req.state.agent:raise HTTPException(403,'请在提交篮子中发起重验')
+        with connect() as c:return recheck_basket(c,ids)
     if mode not in ('check','pc','pnl','yearly'):raise HTTPException(400,'未知查询类型')
     with connect() as c:
         kinds=None if mode=='check' else [mode]

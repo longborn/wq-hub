@@ -23,6 +23,42 @@ class QueueTests(unittest.TestCase):
         store.setup()
         self.client=TestClient(actions.app,headers={'x-hub':actions.token})
 
+    def test_basket_sc_first(self):
+        from unittest.mock import Mock
+        ids=['HIGH1','CACHE1','NEED1','SUPER1','POWER1']
+        with store.connect() as c:
+            for n,i in enumerate(ids):
+                route=['RA','RA','RA','SA_OWN','PPA'][n]
+                c.execute("insert into alpha(id,route,region) values(?,?,'USA')",(i,route))
+                c.execute("insert into basket values(?,?)",(i,n))
+                c.execute("insert into evidence values(?,'check',?,'COMPLETE',null,'{}')",(i,store.now()))
+            c.execute("insert into alpha(id,region,submitted,asset) values('PEER1','USA',?,?)",
+                      (store.now(),store.js(dict(status='ACTIVE'))))
+            c.execute("insert into evidence values('CACHE1','pc',?,'COMPLETE',.2,'{}')",(store.now(),))
+        data=dict(ids=ids,mode='basket')
+        pnl={k:k for k in range(40)}
+        with patch.object(actions,'returns',side_effect=lambda c,i:pnl if i in ('HIGH1','PEER1') else {}):
+            self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],5)
+            self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],0)
+        with store.connect() as c:
+            self.assertGreater(store.get(c,'basketSC:HIGH1')['value'],.99)
+            self.assertIsNone(store.get(c,'basketSC:POWER1'))
+            self.assertFalse(c.execute("select 1 from jobs where kind='pc'").fetchone())
+            self.assertEqual(c.execute("select count(*) from jobs where kind='check'").fetchone()[0],5)
+        res=Mock(status_code=200,headers={},content=b'{}')
+        with patch.object(verification,'remote',return_value=res),patch.object(verification,'assess'):
+            for i in ids[:3]:
+                fail=i=='HIGH1'
+                res.json.return_value=dict(checks=[dict(name='SELF_CORRELATION',result='FAIL' if fail else 'PASS',value=.8 if fail else .2)])
+                verification.process_job(dict(id=i,route='RA',kind='check',tries=0))
+            with store.connect() as c:
+                self.assertEqual([r[0] for r in c.execute("select id from jobs where kind='pc'")],['NEED1'])
+            res.json.return_value=dict(checks=[dict(name='SELF_CORRELATION',result='PASS',value=.2),
+                                               dict(name='PROD_CORRELATION',result='PENDING')])
+            with patch.object(verification,'request_pc',return_value=res) as call:
+                for _ in range(2):verification.process_correlation_check('SUPER1','/mock/check',False)
+                self.assertEqual([r.args[1] for r in call.call_args_list],['/mock/check']*2)
+
     def test_ppa_correlation_without_description(self):
         from unittest.mock import Mock
         from backend.platform import operator_ui

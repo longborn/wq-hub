@@ -147,7 +147,7 @@ def enqueue(c,i,priority=5,pnl=False,force=False,kinds=None):
         e=c.execute('select at,state from evidence where id=? and kind=?',(i,k)).fetchone()
         if k in ('pnl','yearly'):
             if not force and e and e[1]=='COMPLETE':continue
-        elif not (correlation_only and a['route'] in CORR_ROUTES) and not (force and a['route'] in (*SA_ROUTES,'SA','PPA')) and e and e[1]=='COMPLETE' and current_evidence(k,e[0],get(c,'poolChange','')):continue
+        elif not (correlation_only and a['route'] in CORR_ROUTES) and not (force and k in ('details','check')) and e and e[1]=='COMPLETE' and current_evidence(k,e[0],get(c,'poolChange','')):continue
         if k=='check' and a['route'] in CORR_ROUTES:
             if priority<5 and c.execute("select 1 from jobs where id=? and kind='check' and state='FAILED'",(i,)).fetchone():continue
             if not c.execute("select 1 from jobs where id=? and kind='check' and state='QUEUED'",(i,)).fetchone():
@@ -478,7 +478,8 @@ def signal_status(c,a,d,*,submission=False):
         ppc=get(c,'ppaPPC:'+i,{}).get('value')
         if number(ppc) and ppc>=cfg['project_gates']['PPA']['power_pool_correlation_lt']:
             return {},dict(code='PPC_LIMIT',message=f'PPC {ppc} 超限',fix=None)
-    if local:return ({'pc':local['at']} if local.get('at') else {}),None
+    recheck=get(c,'basketRecheckAt:'+i)
+    if local and not recheck:return ({'pc':local['at']} if local.get('at') else {}),None
     if get(c,'descriptionChanged:'+i):return {},dict(code='RECHECK',message='描述已更新，等待重新终验',fix='check')
     if c.execute('select 1 from pc_outcome where id=? and route=? and discarded',(i,route)).fetchone():
         sc=get(c,'rejectedSC:'+i,{})
@@ -486,7 +487,7 @@ def signal_status(c,a,d,*,submission=False):
             return {},dict(code='SC_DISCARDED',message=sc['reason'],fix=None)
         return {},dict(code='PC_DISCARDED',message='PC ≥ 0.7，已移至废弃区。',fix=None)
     proof=prior_pass(c,a)
-    if proof:
+    if proof and not recheck:
         times={'check':proof['at']}
         if not submission and proof.get('fp'):
             settings=json.loads(a['settings']) if isinstance(a['settings'],str) else a['settings']
@@ -504,6 +505,10 @@ def signal_status(c,a,d,*,submission=False):
     times={k:rows[k][0] for k in need if k in rows and rows[k][1]=='COMPLETE'}
     if c.execute("select 1 from jobs where id=? and state='QUEUED' and kind not in ('pnl','yearly')",(i,)).fetchone():
         return times,dict(code='JOB_PENDING',message='正在获取官方结果，完成后即可继续。',fix='queue')
+    if recheck and (any(times.get(k,'')<recheck for k in ('details','check')) or
+                    not current_evidence('check',times['check'],get(c,'poolChange','')) or
+                    (route=='RA' and ('pc' not in times or not current_evidence('pc',times['pc'],'')))):
+        return times,dict(code='RECHECK',message='等待有效的篮子重验结果，请查看任务队列。',fix='check')
     def retry(message):
         return times,dict(code='RECHECK',message=message,fix='check')
     if any(k not in times or times[k]>d.get('at','') for k in need):
@@ -939,7 +944,18 @@ def process_correlation_check(i,path,ppa):
                     pending[key]=t['value']
                     if key=='sc':put(c,'saSC:'+i,dict(at=at,value=t['value']))
             missing='ppc' not in pending if ppa else ('pc' not in pending or 'sc' not in pending)
-            if state!='FAILED' and missing:
+            if pending.get('basket') and state!='FAILED':
+                # A basket recheck needs the final /check, not a separate SA ProdCorr.
+                if status!=200 or r.headers.get('Retry-After') or any(
+                        t.get('result') in (None,'PENDING','ERROR') for t in tests):
+                    state,reason='QUEUED','等待官方终验 SC / PC'
+                    c.execute("update jobs set state=?,reason=? where id=? and kind='check'",(state,reason,i))
+                    c.execute('update sa_poll set ended=null where id=?',(i,))
+                elif missing:
+                    state,reason='UNKNOWN','官方终验缺少 SC 或 PC 数值'
+                    c.execute("update jobs set state=?,reason=? where id=? and kind='check'",(state,reason,i))
+                    c.execute('update sa_poll set ended=? where id=?',(clock,i))
+            elif state!='FAILED' and missing:
                 pending['full']=False
                 put(c,'saPending:'+i,pending)
                 c.execute("update jobs set state='QUEUED',due=?,reason='等待独立相关性查询' where id=? and kind='check'",(clock+retry_after(r.headers,1),i))
@@ -954,6 +970,18 @@ def process_correlation_check(i,path,ppa):
         c.execute('insert into history values(?,?,?,?,?,?)',values)
         if state!='QUEUED':event(c,'PPC 查询结束' if ppa else 'SA PC 查询结束',i,dict(state=state,reason=reason,pc=pc))
     with connect() as c:assess(c,i)
+
+
+def finish_basket_check(c,i,tests):
+    if any(t.get('result')=='FAIL' for t in tests):return
+    sc=next((t for t in tests if t.get('name')=='SELF_CORRELATION'),{})
+    if number(sc.get('value')) and sc['value']>=.7:return
+    estimate=get(c,'basketSC:'+i,{})
+    if sc.get('result')!='PASS' and estimate.get('value',-1)>=.7:return
+    if not c.execute('select 1 from basket where id=?',(i,)).fetchone():return
+    if c.execute('select 1 from pc_outcome where id=? and discarded',(i,)).fetchone():return
+    # enqueue reuses fresh ProdCorr and merges concurrent jobs.
+    enqueue(c,i,kinds=['pc'])
 
 
 def _process_job(j):
@@ -1012,6 +1040,9 @@ def _process_job(j):
                 c.execute('insert or replace into evidence values(?,?,?,?,?,?)',v)
                 c.execute('insert into history values(?,?,?,?,?,?)',v)
                 if k=='check' and ok:route_pc(c,i)
+                if k=='check' and j['route']=='RA' and get(c,'basketReview:'+i):
+                    c.execute('delete from kv where k=?',('basketReview:'+i,))
+                    if ok:finish_basket_check(c,i,tests)
                 if k in SLOW_KINDS:finish_pc(c,i,k,ok,env)
         if end and k not in ('pnl','yearly'):
             with connect() as c:assess(c,i)

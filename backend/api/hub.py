@@ -608,6 +608,7 @@ def home():
         basket=[]
         for r in c.execute(prefix+' join basket b using(id) order by pos').fetchall():
             item=view(c,r,coarse=coarse)
+            if item['route']!='PPA':item['basketSC']=get(c,'basketSC:'+item['id'])
             item['readiness']=operator_ui.basket_readiness(c,dict(r))
             basket.append(item)
         stats=dict(c.execute("""select count(*) submitted,
