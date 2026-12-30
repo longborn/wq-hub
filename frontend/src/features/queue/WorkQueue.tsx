@@ -29,8 +29,24 @@ export function PcThresholds({limits,manage}:any){
  </form>
 }
 
+type QueueRow={at?:string,nextPoll?:number,tries?:number,kind:string,alpha?:string,name:string}
+function sortQueue(rows:QueueRow[],order:string){
+ const time=(x:QueueRow)=>x.nextPoll??Date.parse(x.at||'')
+ if(order==='new'||order==='old'){
+  const direction=order==='new'?-1:1
+  rows.sort((a,b)=>{
+   const x=time(a),y=time(b)
+   if(!Number.isFinite(x)||!Number.isFinite(y))return Number.isFinite(x)?-1:Number.isFinite(y)?1:0
+   return direction*(x-y)
+  })
+ }else if(order==='tries')rows.sort((a,b)=>(b.tries??0)-(a.tries??0))
+ else if(order==='kind')rows.sort((a,b)=>kinds[a.kind].localeCompare(kinds[b.kind],'zh-CN'))
+ else if(order==='name')rows.sort((a,b)=>(a.alpha||a.name).localeCompare(b.alpha||b.name,'zh-CN',{numeric:true}))
+}
+
 export function WorkQueue({compact,api,go,detail,limits,manage}:any){
  const [data,setData]=useState<any>(),[error,fail]=useState(false),[tick,refresh]=useState(0)
+ const [order,setOrder]=useState(()=>localStorage.getItem('workQueueOrder')||'default')
  const [type,choose]=useState(''),[state,filter]=useState(''),[term,search]=useState(''),[limit,more]=useState(40)
  useEffect(()=>{
   let alive=true,busy=false
@@ -50,6 +66,7 @@ export function WorkQueue({compact,api,go,detail,limits,manage}:any){
   {data&&<><b>运行中 {data.counts.running||0}</b>{Object.entries(kinds).map(([k,v])=><span key={k}>{v} {data.live[k]||0}</span>)}</>}
   {warning&&<span>{warning}</span>}<ChevronRight size={16}/></button>
  const rows=(data?.items||[]).filter(x=>(!type||x.kind===type)&&(!state||x.state===state)&&[x.name,x.batch,x.route,x.region,x.note].join(' ').toLowerCase().includes(term.trim().toLowerCase()))
+ sortQueue(rows,order)
  return <section className="wq-sheet">
   <div className="wq-line"><strong>运行中 {data?.counts.running??0}</strong><span className="muted">近 7 天任务 · 北京时间 {stamp(data?.at)} · 每 5 秒刷新</span><button aria-label="刷新任务队列" onClick={()=>refresh(t=>t+1)}><RefreshCw size={15}/></button></div>
   {warning&&<p role="alert">{warning}</p>}
@@ -60,6 +77,12 @@ export function WorkQueue({compact,api,go,detail,limits,manage}:any){
   </div>)}
   {type==='pc'&&<PcThresholds limits={limits} manage={manage}/>}
   <div className="wq-line"><select aria-label="任务状态" value={state} onChange={e=>{filter(e.target.value);more(40)}}><option value="">全部状态</option>{Object.entries(states).map(([k,v])=><option key={k} value={k}>{v} ({data?.items?.filter(x=>x.state===k&&(!type||x.kind===type)).length||0})</option>)}</select>
+  <select aria-label="任务排序" value={order} onChange={e=>{
+   setOrder(e.target.value);more(40);localStorage.setItem('workQueueOrder',e.target.value)
+  }}>
+   <option value="default">默认 · 状态优先</option><option value="old">时间 · 最早优先</option><option value="new">时间 · 最新优先</option>
+   <option value="tries">请求次数 · 从多到少</option><option value="kind">按任务类型</option><option value="name">按批次名 / Alpha ID</option>
+  </select>
   <input type="search" aria-label="搜索任务" placeholder="搜索批次、Alpha ID、区域" value={term} onChange={e=>{search(e.target.value);more(40)}}/><span className="muted">{rows.length} 项</span></div>
   {type==='submit'?<p className="muted">近 7 天回执及跨天待确认记录 · 平台已接收 {data?.counts.accepted||0} · 平台拒绝 {data?.counts.rejected||0} · 未发送 {data?.counts.unsent||0}。已发出的 Alpha 自动移出候选池和提交篮子。</p>:<p className="muted">显示北京时间近 7 天（含今天）更新的记录和跨天仍在执行的任务。类型旁为运行数，挖掘按批次计，超过 15 分钟未更新列入待确认。</p>}
   <div className="wq-entry wq-head"><span>类型 / 状态</span><span>批次或 Alpha</span><span>当前步骤</span><span>时间</span></div>
