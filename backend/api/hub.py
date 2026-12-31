@@ -469,7 +469,9 @@ def series(c,i):
         a=single(c,i)
         path=(SOURCE/(json.loads(a['meta'] or '{}').get('pnl_path') or '.')).resolve()
         if path.is_relative_to(SOURCE) and path.suffix=='.json':d=read(path)
-    return [[r[0],r[1]] for r in (d.get('body') or d).get('records',[]) if isinstance(r,list) and len(r)>=2 and isinstance(r[1],(int,float))]
+    records=(d.get('body') or d).get('records',[])
+    points=([r.get('date'),r.get('pnl')] if isinstance(r,dict) else r for r in records)
+    return [[r[0],r[1]] for r in points if isinstance(r,list) and len(r)>=2 and isinstance(r[0],str) and number(r[1])]
 
 def yearly_stats(c,i):
     if not valid(i):return None

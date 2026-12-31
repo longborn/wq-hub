@@ -241,22 +241,78 @@ def personal_batch(b:dict):
         event(c,'批量个人标记',str(updated),{k:v for k,v in b.items() if k!='ids'},'本人')
     return {'updated':updated,'skipped':skipped,'message':f'已批量更新 {updated} 条'+(f'（跳过 {skipped} 条）' if skipped else '')}
 
+def sc_pool(c,region):
+    return [r[0] for r in c.execute("""select id from alpha where region=? and submitted is not null
+        and json_extract(asset,'$.status')='ACTIVE' order by id""",(region,))]
+
+
+def sc_version(c,region,pool):
+    return sha(js([region,pool,get(c,'poolChange','')]).encode())
+
+
 def basket_sc(c,rows):
-    # Compare only cached daily PnL, independently of official evidence.
     result={}
     for region in {a['region'] for a in rows if a['region'] and a['route']!='PPA'}:
         left={a['id']:returns(c,a['id']) for a in rows if a['region']==region and a['route']!='PPA'}
-        pool=[r[0] for r in c.execute("""select id from alpha where region=? and submitted is not null
-            and json_extract(asset,'$.status')='ACTIVE'""",(region,))]
-        for i in left:result[i]=dict(total=len(pool),matched=0,at=now())
-        if not any(left.values()):continue
+        pool=sc_pool(c,region)
+        version=sc_version(c,region,pool)
+        missing=[]
+        for i in left:result[i]=dict(total=len(pool),matched=0,at=now(),version=version)
         for start in range(0,len(pool),100):
             right={j:returns(c,j) for j in pool[start:start+100]}
+            missing.extend(j for j,v in right.items() if not v)
             for i,j,value,days in analytics.vectorized_corrs(left,right,digits=None):
                 r=result[i]
                 r['matched']+=1
                 if value>r.get('value',-2):r.update(value=value,other=j,days=days)
+        for i,v in left.items():
+            result[i]['missing']=missing+([] if v else [i])
+            result[i]['sufficient']=len(v)>=30 and result[i]['matched']==len(pool)
     return result
+
+
+def save_sc(c,a,r,retry=False):
+    i=a['id']
+    missing=r.pop('missing',[])
+    r['missingCount']=len(missing)
+    put(c,'basketSC:'+i,r)
+    if r.get('value',-1)>=.7:
+        reason=f"本地 SC {r['value']:.6f} ≥ 0.7 · {r['other']} · {r['days']} 个共同区间"
+        put(c,'rejectedSC:'+i,dict(r,route=a['route'],source='pool',reason=reason))
+        route_pc(c,i)
+        return 'discard'
+    if missing:
+        previous=set(get(c,'scWait:'+i,[]))
+        for aid in missing:
+            job=c.execute("select state from jobs where id=? and kind='pnl'",(aid,)).fetchone()
+            if not job or (job[0]!='QUEUED' and (retry or (job[0]=='DONE' and aid not in previous))):
+                enqueue(c,aid,priority=5,kinds=['pnl'],force=True)
+        put(c,'scWait:'+i,missing)
+        return 'waiting'
+    c.execute('delete from kv where k=?',('scWait:'+i,))
+    return 'pass' if r['sufficient'] else 'short'
+
+
+def local_sc_gate(c,a):
+    i,region=a['id'],a['region']
+    if not region:return '缺少地区，待补资料'
+    pool=sc_pool(c,region)
+    cached=get(c,'basketSC:'+i,{})
+    if cached.get('version')==sc_version(c,region,pool):
+        if cached.get('sufficient') and cached.get('value',-1)<.7:return ''
+        waiting=get(c,'scWait:'+i,[])
+        if waiting:
+            states=[r[0] for r in c.execute("""select state from jobs where kind='pnl'
+                and id in (select value from json_each(?))""",(js(waiting),))]
+            if 'QUEUED' in states:return f"自动补取 PnL · 剩余 {states.count('QUEUED')} 条"
+            if any(s!='DONE' for s in states):return 'PnL 补取失败，请重验'
+            if cached.get('checkedPnl'):return 'PnL 回执缺少可用数据，请重验'
+    estimate=basket_sc(c,[a])[i]
+    if cached.get('version')==estimate['version'] and cached.get('missingCount') and estimate['missing']:
+        estimate['checkedPnl']=True
+    status=save_sc(c,a,estimate)
+    return {'pass':'','discard':'已废弃','short':'本地 SC 可比区间不足或收益无波动',
+            'waiting':'自动补取 PnL，等待本地 SC'}[status]
 
 
 def recheck_basket(c,ids):
@@ -286,14 +342,7 @@ def queue_rechecks(c,rows,scope):
     for a in rows:
         i=a['id']
         if i in sent or i not in active:continue
-        if i in estimates:
-            estimate=estimates[i]
-            put(c,'basketSC:'+i,estimate)
-            if estimate.get('value',-1)>=.7 and estimate.get('days',0)>=30:
-                reason=f"本地 SC {estimate['value']:.6f} ≥ 0.7 · {estimate['other']} · {estimate['days']} 个共同区间"
-                put(c,'rejectedSC:'+i,dict(estimate,route=a['route'],source='pool',reason=reason))
-                route_pc(c,i)
-                continue
+        if i in estimates and save_sc(c,a,estimates[i],retry=True)=='discard':continue
         if c.execute("select 1 from jobs where id=? and kind='check' and state='QUEUED'",(i,)).fetchone():continue
         if enqueue(c,i,kinds=['details','check'],force=True):
             queued+=1

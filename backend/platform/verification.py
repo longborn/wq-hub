@@ -751,9 +751,27 @@ def pc_workspace():
             _pc_users-=1
             if not _pc_users:_pc_lock.__exit__(None,None,None)
 
+def sc_ready(j):
+    from backend.api.actions import local_sc_gate
+    i,k=j['id'],j['kind']
+    with connect() as c:
+        a=c.execute('select id,region,route,submitted,stage from alpha where id=?',(i,)).fetchone()
+        if not a or a['submitted'] or a['stage'] in ('SUBMITTED','PARKED','RETIRED'):return True
+        if c.execute('select 1 from pc_outcome where id=? and discarded',(i,)).fetchone():return False
+        reason=local_sc_gate(c,a)
+        if not reason:return True
+        state='QUEUED' if reason.startswith('自动补取') else 'FAILED'
+        c.execute("""update jobs set state=?,reason=?,due=? where id=? and kind=? and state='QUEUED'""",
+                  (state,reason,time.time()+10,i,k))
+        table='pc_poll' if k=='pc' else 'sa_poll'
+        c.execute(f'update {table} set started=null,ended=? where id=?',(time.time(),i))
+        return False
+
+
 def process_job(j):
     i,k=j['id'],j['kind']
     try:
+        if k in SLOW_KINDS and j['route'] in ('RA',*SA_ROUTES) and not sc_ready(j):return
         if k=='pc':
             try:
                 with pc_workspace():

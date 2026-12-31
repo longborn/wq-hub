@@ -113,6 +113,7 @@ class HubTest(unittest.TestCase):
         with s.connect() as c:
             for i in ('PC01','PC02','PC03','PC04'):
                 s.ingest(c,dict(self.raw(i),route='RA'),'batch',batch_route='RA')
+                self.recordsets(c,i)
                 v.enqueue(c,i,kinds=['pc'])
             c.execute("update jobs set tries=30 where kind='pc'")
         clock=v.time.time()
@@ -184,6 +185,8 @@ class HubTest(unittest.TestCase):
                 s.ingest(c,dict(id=route.replace('_','')+'001',route=route,expression='rank(close)',settings={}), 'test')
             c.execute("update alpha set sh=2,fit=1.2,turn=.2,gate_pass=1")
             self.screen_fixture(c)
+            c.execute("update alpha set region='USA' where id='RA001'")
+            self.recordsets(c,'RA001')
         query=dict(ids=['RA001','PPA001','SAOWN001'],mode='pc')
         self.client.post('/api/checks',json=query).raise_for_status()
         with s.connect() as c:

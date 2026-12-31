@@ -78,6 +78,39 @@ class QueueTests(unittest.TestCase):
             self.assertEqual({x[0] for x in c.execute('select id from basket')},{'SHORT','NEG','OTHER','POWER'})
             self.assertEqual(store.get(c,'rejectedSC:PEER')['other'],'ANCHOR')
 
+    def test_sc_gate_waits_for_every_peer_and_rechecks_new_pool(self):
+        v=verification
+        with store.connect() as c:
+            for n,i in enumerate(['LEFT1','LEFT2']):
+                c.execute("insert into alpha(id,region,route) values(?,'USA','RA')",(i,))
+                c.execute('insert into basket values(?,?)',(i,n))
+            def peer(i):
+                c.execute("insert into alpha(id,region,submitted,asset) values(?,'USA',?,?)",
+                          (i,store.now(),store.js(dict(status='ACTIVE'))))
+            peer('PEER1')
+        self.client.post('/api/checks',json=dict(ids=['LEFT1','LEFT2'],mode='basket')).raise_for_status()
+        job=dict(id='LEFT1',kind='check',route='RA',tries=0)
+        with patch.object(v,'remote') as remote:
+            v.process_job(job)
+            remote.assert_not_called()
+        with store.connect() as c:
+            self.assertEqual(c.execute("select count(*) from jobs where kind='pnl'").fetchone()[0],3)
+            def pnl(i,sign):
+                body=dict(records=[[f'2020-{1+k//25:02}-{1+k%25:02}',sign*k*k] for k in range(40)])
+                c.execute("insert into evidence values(?,'pnl',?,'COMPLETE',null,?)",(i,store.now(),store.js(body)))
+                c.execute("update jobs set state='DONE' where id=? and kind='pnl'",(i,))
+            pnl('LEFT1',1)
+        self.assertFalse(v.sc_ready(job))
+        with store.connect() as c:pnl('PEER1',-1)
+        self.assertTrue(v.sc_ready(job))
+        with store.connect() as c:peer('PEER2')
+        self.assertFalse(v.sc_ready(job))
+        with store.connect() as c:pnl('PEER2',1)
+        self.assertFalse(v.sc_ready(job))
+        with store.connect() as c:
+            self.assertEqual(store.get(c,'rejectedSC:LEFT1')['other'],'PEER2')
+            self.assertFalse(c.execute("select 1 from basket where id='LEFT1'").fetchone())
+
     def test_basket_sc_first(self):
         from unittest.mock import Mock
         ids=['HIGH1','CACHE1','NEED1','SUPER1','POWER1']
@@ -92,7 +125,7 @@ class QueueTests(unittest.TestCase):
             c.execute("insert into evidence values('CACHE1','pc',?,'COMPLETE',.2,'{}')",(store.now(),))
         data=dict(ids=ids,mode='basket')
         pnl={k:k for k in range(40)}
-        with patch.object(actions,'returns',side_effect=lambda c,i:pnl if i in ('HIGH1','PEER1') else {}):
+        with patch.object(actions,'returns',side_effect=lambda c,i:pnl if i in ('HIGH1','PEER1') else {k:-k for k in pnl}):
             self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],4)
             data['ids']=ids[1:]
             self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],0)
@@ -179,13 +212,13 @@ class QueueTests(unittest.TestCase):
         from unittest.mock import Mock
         v=verification
         with store.connect() as c:
-            c.execute("insert into alpha(id,route) values('SA123','SA_OWN')")
+            c.execute("insert into alpha(id,route,region) values('SA123','SA_OWN','USA')")
             c.execute("insert into screen_result values('SA123','SA123',1,'SCREEN')")
             v.enqueue(c,'SA123',kinds=['pc'])
         r=Mock(status_code=200,content=b'',headers={})
         sc=Mock(status_code=200,content=b'{}',headers={})
         sc.json.return_value={'max':.41}
-        with patch.object(v,'STATE',store.STATE),patch.object(v,'remote',side_effect=lambda path:sc if path.endswith('/self') else r) as call:
+        with patch.object(actions,'returns',return_value={k:k for k in range(40)}),patch.object(v,'STATE',store.STATE),patch.object(v,'remote',side_effect=lambda path:sc if path.endswith('/self') else r) as call:
             for expected in (15,30,60,120,250):
                 if expected==250:r.headers={'Retry-After':'250'}
                 v.process_job(v.claim_job(['check']))
