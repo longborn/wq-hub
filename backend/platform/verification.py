@@ -16,6 +16,7 @@ QUOTAS={'REGULAR_SUBMISSION','SUPER_SUBMISSION','NON_SELF_SUPER_ALPHA'}
 from fastapi import HTTPException
 
 cfg=policy()
+cfg={**cfg,'evidence':{**cfg['evidence'],'correlation_max_age_hours':30*24}}
 client=Client(timeout=20)
 lock=threading.Lock()
 net_sem=threading.Semaphore(3)
@@ -308,7 +309,10 @@ def route_pc(c,i):
     sc_failed=sc.get('route')==route
     if not valid_readings and not sc_failed:return
     at,pc=max(reversed(valid_readings),key=lambda x:x[0],default=(sc.get('at'),None))
-    discard=sc_failed or pc>=.7
+    # Keep confirmed production conflicts across rescans and later lower readings.
+    high=[r for r in valid_readings if r[1]>=.7]
+    if high:at,pc=max(high,key=lambda r:r[0])
+    discard=sc_failed or bool(high)
     proof=prior_pass(c,a)
     auto=get(c,'auto_pc:'+i,{}).get('route')==route
     if not discard and not proof and not (a['phase'] or auto or (previous and previous['discarded'] and a['pc_at'])):
@@ -972,6 +976,18 @@ def process_correlation_check(i,path,ppa):
     with connect() as c:assess(c,i)
 
 
+def cache_check_pc(c,i,tests,at):
+    test=next((t for t in tests if t.get('name')=='PROD_CORRELATION'),{})
+    value=test.get('value')
+    if test.get('result') not in ('PASS','FAIL') or not number(value) or not -1<=value<=1:return
+    if test['result']=='FAIL' and value<.7:return
+    env=dict(state='COMPLETE',http_status=200,observed_at=at,source='check',body={'max':value})
+    row=(i,'pc',at,'COMPLETE',value,js(env))
+    c.execute('insert or replace into evidence values(?,?,?,?,?,?)',row)
+    c.execute('insert into history values(?,?,?,?,?,?)',row)
+    c.execute("update jobs set state='DONE',reason='复用官方终验 PC' where id=? and kind='pc' and state='QUEUED'",(i,))
+
+
 def finish_recheck(c,i,tests,scope):
     if any(t.get('result')=='FAIL' for t in tests):return
     sc=next((t for t in tests if t.get('name')=='SELF_CORRELATION'),{})
@@ -1041,7 +1057,9 @@ def _process_job(j):
                 v=(i,k,env['observed_at'],env['state'],correlation_max(env) if k=='pc' else None,js(env))
                 c.execute('insert or replace into evidence values(?,?,?,?,?,?)',v)
                 c.execute('insert into history values(?,?,?,?,?,?)',v)
-                if k=='check' and ok:route_pc(c,i)
+                if k=='check' and ok:
+                    if j['route']=='RA':cache_check_pc(c,i,tests,env['observed_at'])
+                    route_pc(c,i)
                 if k=='check' and j['route']=='RA' and (scope:=get(c,'basketReview:'+i)):
                     c.execute('delete from kv where k=?',('basketReview:'+i,))
                     if ok:finish_recheck(c,i,tests,scope)

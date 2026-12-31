@@ -45,6 +45,39 @@ class QueueTests(unittest.TestCase):
                 verification.finish_recheck(c,i,[dict(name='SELF_CORRELATION',result=result)],store.get(c,'basketReview:'+i))
             self.assertEqual([x[0] for x in c.execute("select id from jobs where kind='pc'")],['MOCK002'])
 
+    def test_pc_window_and_discard(self):
+        from datetime import timedelta, timezone
+        clock=datetime.now(timezone.utc)
+        for age in (29,31):
+            at=(clock-timedelta(days=age)).isoformat()
+            self.assertEqual(verification.current_evidence('pc',at,store.now()),age==29)
+            self.assertFalse(verification.current_evidence('check',at,''))
+        with store.connect() as c:
+            i='MOCKPC'
+            c.execute("insert into alpha(id,route) values(?,'RA')",(i,))
+            c.execute('insert into basket values(?,1)',(i,))
+            for value in (.25,.7,.2):
+                verification.cache_check_pc(c,i,[dict(name='PROD_CORRELATION',value=value,result='PASS' if value<.7 else 'FAIL')],store.now())
+                verification.route_pc(c,i)
+                verification.enqueue(c,i,kinds=['pc'])
+                self.assertFalse(c.execute("select 1 from jobs where kind='pc' and state='QUEUED'").fetchone())
+            self.assertEqual(tuple(c.execute('select pc,discarded from pc_outcome').fetchone()),(.7,1))
+            self.assertFalse(c.execute('select 1 from basket').fetchone())
+
+    def test_basket_peers(self):
+        from backend.platform.operator_ui import discard_basket_peers
+        with store.connect() as c:
+            for n,i in enumerate(['ANCHOR','PEER','SHORT','NEG','OTHER','POWER']):
+                c.execute('insert into alpha(id,region,route) values(?,?,?)',
+                          (i,'EUR' if i=='OTHER' else 'USA','PPA' if i=='POWER' else 'RA'))
+                if n:c.execute('insert into basket values(?,?)',(i,n))
+            def pnl(c,i):
+                return {k:-k if i=='NEG' else k for k in range(29 if i=='SHORT' else 40)}
+            with patch.object(actions,'returns',side_effect=pnl):
+                discard_basket_peers(c,'ANCHOR')
+            self.assertEqual({x[0] for x in c.execute('select id from basket')},{'SHORT','NEG','OTHER','POWER'})
+            self.assertEqual(store.get(c,'rejectedSC:PEER')['other'],'ANCHOR')
+
     def test_basket_sc_first(self):
         from unittest.mock import Mock
         ids=['HIGH1','CACHE1','NEED1','SUPER1','POWER1']

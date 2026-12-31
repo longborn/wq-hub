@@ -356,6 +356,28 @@ def preview(i,action):
     target=tags+[TAG] if action=='add' else [t for t in tags if t!=TAG] if action=='remove' else tags
     return dict(account=ACCOUNT,id=i,action=action,modified=x.get('dateModified'),old=tags,new=target,**review)
 
+def discard_basket_peers(c,anchor):
+    from backend.api.actions import returns
+    from backend.research.analytics import vectorized_corrs
+    from backend.platform.verification import route_pc
+    row=c.execute("select region,route from alpha where id=?",(anchor,)).fetchone()
+    if not row or not row[0] or row[1] not in ('RA',*SA_ROUTES):return
+    sent=dispatched_ids(c)
+    peers={i:route for i,route in c.execute("""select a.id,a.route from basket b join alpha a using(id)
+        where a.region=? and a.id<>? and a.submitted is null
+        and coalesce(a.stage,'') not in ('PARKED','RETIRED','SUBMITTED')""",(row[0],anchor))
+        if i not in sent and route in ('RA',*SA_ROUTES)}
+    if not peers:return
+    left=returns(c,anchor)
+    if len(left)<30:return
+    for _,i,value,days in vectorized_corrs({anchor:left},{i:returns(c,i) for i in peers},digits=None):
+        if not value>=.7:continue
+        reason=f'与已提交 {anchor} 本地互相关 {value:.6f} ≥ 0.7（{days} 个共同区间）'
+        put(c,'rejectedSC:'+i,dict(at=now(),route=peers[i],value=value,other=anchor,
+                                  days=days,source='basket',reason=reason))
+        route_pc(c,i)
+
+
 def rejected_correlations(c,i,res):
     from backend.platform.verification import route_pc, number
     try:body=res.json()
@@ -490,6 +512,9 @@ def verify(ref,details_only=False):
         if p['action']=='submit':
             c.execute('delete from basket where id=?',(p['id'],))
             put(c,'poolChange',now())
+            try:discard_basket_peers(c,p['id'])
+            except Exception as exc:
+                event(c,'篮子互相关计算异常',p['id'],dict(error=type(exc).__name__))
         c.execute("update intents set state='VERIFIED',reason=? where ref=?",(f"已回读 {x['status']} · 提交时间 {x['dateSubmitted']}",ref))
         event(c,'VERIFIED',ref,{'id':p['id'],'action':p['action']},'本人')
     if p['action']=='submit':
@@ -746,6 +771,10 @@ def _run_batch(batch,approved):
     try:
         for n,i in enumerate(approved):
             ref=f'{batch}:{n:06d}'
+            with connect() as c:
+                if c.execute('select 1 from pc_outcome where id=? and discarded',(i,)).fetchone():
+                    c.execute("update intents set state='NOT_SENT',reason='相关性超限，已废弃' where ref=? and state='PREVIEW'",(ref,))
+                    continue
             cooling=cooldown_message()
             if cooling:
                 reason=cooling

@@ -224,8 +224,9 @@ class HubTest(unittest.TestCase):
                 self.assertEqual(a.listing(c,tab)['total'],0,tab)
             self.assertTrue(s.get(c,'passed:EDGE1'))
             result(.3)
-            self.assertEqual(a.listing(c,'废弃区')['total'],0)
-            self.assertEqual(a.listing(c,'可提交')['total'],1)
+            a.sync_pc_outcomes(c)
+            self.assertEqual(a.listing(c,'废弃区')['items'][0]['pc'],.7)
+            self.assertEqual(a.listing(c,'可提交')['total'],0)
 
     def test_daily_not_own_quota_while_correlations_pending(self):
         from backend.platform import account_sync as acc
@@ -395,7 +396,7 @@ class HubTest(unittest.TestCase):
         status='/api/task/'+i+'/acceptance'
         self.assertFalse(self.client.get(status).json()['met'])
         with s.connect() as c:
-            for pc in (.7,.6,.3):
+            for pc in (.69,.6,.3):
                 env=dict(body={'max':pc},state='COMPLETE',http_status=200,observed_at=at)
                 c.execute("insert or replace into evidence values('TASK01','pc',?,'COMPLETE',?,?)",(at,pc,s.js(env)))
                 v.route_pc(c,'TASK01')
