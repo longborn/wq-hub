@@ -246,7 +246,11 @@ class Release(unittest.TestCase):
                 st.ingest(c,doc,'test')
                 c.execute('update alpha set route=? where id=?',(route,i))
                 c.execute("insert into screen_result values(?,?,1,'CORRELATED')",(i,i))
-                if sa:c.execute("insert into pc_outcome values(?,?,.4,?,'A',null,0)",(i,route,st.now()))
+                if sa:
+                    c.execute("insert into pc_outcome values(?,?,.4,?,'A',null,0)",(i,route,st.now()))
+                    c.execute("update alpha set region='USA' where id=?",(i,))
+                    records=[[f'2020-{1+k//25:02}-{1+k%25:02}',k*k] for k in range(40)]
+                    c.execute("insert into evidence values(?,'pnl',?,'COMPLETE',null,?)",(i,st.now(),st.js(dict(records=records))))
                 else:st.put(c,'ppaPPC:'+i,dict(value=.3))
                 c.execute('insert into basket values(?,?)',(i,len(i)))
             session=Mock()

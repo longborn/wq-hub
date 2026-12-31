@@ -477,6 +477,28 @@ def submission_identity(a,body):
             and body.get('type')==('SUPER' if a['route'] in SA_ROUTES else 'REGULAR'))
 
 
+def local_review(c,i):
+    """Use screened metrics, current pool coverage and a dated PC observation."""
+    local=local_signals(c,i).get(i)
+    if not local or 'pc' not in local or not current_evidence('pc',local.get('at'),''):return None
+    sc=get(c,'basketSC:'+i,{})
+    if not sc.get('sufficient') or sc.get('value',-1)>=.7:return None
+    from backend.api.actions import sc_pool,sc_version
+    region=c.execute('select region from alpha where id=?',(i,)).fetchone()[0]
+    if not region or sc.get('version')!=sc_version(c,region,sc_pool(c,region)):return None
+    return dict(pc=local['at'],sc=sc['at'])
+
+
+def finish_local_review(c,i):
+    if not local_review(c,i):return False
+    c.execute("""update jobs set state='DONE',reason='指标、本地 SC 和 PC 已达标'
+                 where id=? and kind in ('check','pc') and state='QUEUED'""",(i,))
+    for table in ('sa_poll','pc_poll'):
+        c.execute(f'update {table} set ended=?,started=null where id=? and ended is null',(time.time(),i))
+    c.execute("delete from kv where k in (?,?)",('basketReview:'+i,'saPending:'+i))
+    return True
+
+
 def signal_status(c,a,d,*,submission=False):
     """Keep a verified check across time and pool changes; check the target separately."""
     i,route=a['id'],a['route']
@@ -487,6 +509,13 @@ def signal_status(c,a,d,*,submission=False):
         if number(ppc) and ppc>=cfg['project_gates']['PPA']['power_pool_correlation_lt']:
             return {},dict(code='PPC_LIMIT',message=f'PPC {ppc} 超限',fix=None)
     recheck=get(c,'basketRecheckAt:'+i)
+    if local and route in ('RA',*SA_ROUTES) and (recheck or get(c,'basketSC:'+i) or
+            (submission and c.execute('select 1 from basket where id=?',(i,)).fetchone())):
+        evidence=local_review(c,i)
+        if evidence:return evidence,None
+        if not current_evidence('pc',local.get('at'),''):
+            return {},dict(code='RECHECK',message='请刷新 PC（有效期 30 天）',fix='check')
+        return {},dict(code='RECHECK',message='请重算当前提交池的本地 SC',fix='check')
     if local and not recheck:return ({'pc':local['at']} if local.get('at') else {}),None
     if get(c,'descriptionChanged:'+i):return {},dict(code='RECHECK',message='描述已更新，等待重新终验',fix='check')
     if c.execute('select 1 from pc_outcome where id=? and route=? and discarded',(i,route)).fetchone():
@@ -759,7 +788,16 @@ def sc_ready(j):
         if not a or a['submitted'] or a['stage'] in ('SUBMITTED','PARKED','RETIRED'):return True
         if c.execute('select 1 from pc_outcome where id=? and discarded',(i,)).fetchone():return False
         reason=local_sc_gate(c,a)
-        if not reason:return True
+        if not reason:
+            if get(c,'basketRecheckAt:'+i) and local_signals(c,i).get(i):
+                if finish_local_review(c,i):return False
+                if k=='check' and a['route']=='RA':
+                    c.execute("update jobs set state='DONE',reason='本地 SC 达标，补查 PC' where id=? and kind='check'",(i,))
+                    enqueue(c,i,kinds=['pc'])
+                    return False
+                if k=='check' and a['route'] in SA_ROUTES:
+                    put(c,'saPending:'+i,dict(full=False,pcOnly=True))
+            return True
         state='QUEUED' if reason.startswith('自动补取') else 'FAILED'
         c.execute("""update jobs set state=?,reason=?,due=? where id=? and kind=? and state='QUEUED'""",
                   (state,reason,time.time()+10,i,k))
@@ -866,6 +904,7 @@ def independent_correlations(i,pending,attempt,ppa):
     requests=0
     failed=False
     endpoints={'ppc':'power-pool'} if ppa else {'pc':'prod','sc':'self'}
+    if not ppa and pending.get('pcOnly'):endpoints={'pc':'prod'}
     for key,suffix in endpoints.items():
         if key in pending:continue
         with connect() as c:

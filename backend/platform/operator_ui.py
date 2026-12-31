@@ -288,7 +288,16 @@ def cooldown_message():
         return f'BRAIN {label}接口冷却中，提交请求尚未发送。请在北京时间 {end:%m-%d %H:%M:%S} 后重新准备提交。'
 
 
+def refresh_local_review(i):
+    from backend.api.actions import local_sc_gate
+    with connect() as c:
+        a=c.execute('select id,region,route from alpha where id=?',(i,)).fetchone()
+        if a and a['route'] in ('RA',*SA_ROUTES) and local_signals(c,i).get(i):
+            local_sc_gate(c,a)
+
+
 def submission_preview(i):
+    refresh_local_review(i)
     result=inspect_preview(i,'submit')
     if result['route'] not in (*SA_ROUTES,'PPA') or cooldown_message():
         return result
@@ -540,6 +549,7 @@ def operate(p,ref,approval=None,release_gate=True):
     try:
         if p['action']=='submit':
             if approval!=(ACCOUNT,p['id']):raise ValueError('缺少本条网页确认')
+            refresh_local_review(p['id'])
             prepare_submission_description(p['id'],ref)
             p=preview(p['id'],'submit')
         else:

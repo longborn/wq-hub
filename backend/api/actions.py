@@ -342,7 +342,9 @@ def queue_rechecks(c,rows,scope):
     for a in rows:
         i=a['id']
         if i in sent or i not in active:continue
-        if i in estimates and save_sc(c,a,estimates[i],retry=True)=='discard':continue
+        if i in estimates:
+            if save_sc(c,a,estimates[i],retry=True)=='discard':continue
+            if finish_local_review(c,i):continue
         if c.execute("select 1 from jobs where id=? and kind='check' and state='QUEUED'",(i,)).fetchone():continue
         if enqueue(c,i,kinds=['details','check'],force=True):
             queued+=1
