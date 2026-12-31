@@ -138,6 +138,7 @@ def enqueue(c,i,priority=5,pnl=False,force=False,kinds=None):
     if not a or not valid(i):return False
     readonly_only=bool(pnl) or (kinds is not None and all(k in ('pnl','yearly') for k in kinds))
     if not readonly_only and (a['route'] not in (*ROUTES,'SA') or a['submitted']):return False
+    if not readonly_only and c.execute('select 1 from pc_outcome where id=? and discarded',(i,)).fetchone():return False
     req_kinds=list(kinds) if kinds is not None else (['pnl'] if pnl else ['details','check']+(['pc'] if a[0]=='RA' else []))
     correlation_only=req_kinds==['pc']
     if correlation_only and a['route'] in CORR_ROUTES:req_kinds=['check']
@@ -323,6 +324,9 @@ def route_pc(c,i):
         grade,vf=pc_grade(a,pc,d or proof,json.loads(a['audit'] or '{}'))
     c.execute('insert or replace into pc_outcome values(?,?,?,?,?,?,?)',(i,route,pc,at,grade,vf,int(discard)))
     if discard:
+        c.execute("update jobs set state='FAILED',reason='相关性超限，已废弃' where id=? and kind in ('pc','check','details') and state='QUEUED'",(i,))
+        c.execute('update sa_poll set ended=? where id=? and ended is null',(time.time(),i))
+        c.execute('update pc_poll set ended=? where id=? and ended is null',(time.time(),i))
         c.execute('delete from screen_result where id=?',(i,))
         c.execute('delete from basket where id=?',(i,))
     else:
@@ -574,7 +578,7 @@ def platform_candidates(c,review=False):
     return found
 
 
-def assess_sa(i,route,ev,meta):
+def assess_sa(i,route,ev,meta,cached=None):
     details=ev['details']
     body=details.get('body') or {}
     checks=extract_checks(ev['check'].get('body'))
@@ -592,6 +596,7 @@ def assess_sa(i,route,ev,meta):
     m=body.get('is') or {}
     tier=cfg['superalpha'][route[3:].lower()]
     pc=next((t.get('value') for t in checks if t.get('name')=='PROD_CORRELATION'),None)
+    if not number(pc) and cached:pc=cached['value']
     research=[comparison(k,m.get(k),lambda x:x>tier[k+'_gt'],'>'+str(tier[k+'_gt'])) for k in ('sharpe','fitness')]
     research.append(comparison('ProdCorr',pc,lambda x:x<tier['prod_correlation_lt'],'<'+str(tier['prod_correlation_lt'])))
     sa=cfg['superalpha']
@@ -633,7 +638,8 @@ def assess(c,i,source_review=None):
             c.execute('update alpha set route=? where id=?',(route,i))
             a['route']=route
         if a['route'] not in SA_ROUTES:return
-        result=assess_sa(i,a['route'],ev,meta)
+        cached=cached_sa_pc(c,i)
+        result=assess_sa(i,a['route'],ev,meta,cached)
     else:
         result=evaluate(ev['details'],ev['check'],ev.get('pc',{}),a['route'],cfg,rev)
     if a['route']=='RA':
@@ -702,6 +708,7 @@ def claim_job(kinds=None):
             rows=c.execute(f"""select j.*,a.route,p.started from jobs j join alpha a using(id)
               left join pc_poll p on p.id=j.id and j.kind='pc'
               where j.state='QUEUED' and due<=? and j.kind in ({placeholders})
+                and (j.kind in ('pnl','yearly') or not exists(select 1 from pc_outcome o where o.id=j.id and o.discarded))
                 and (?=0 or j.kind!='check' or (a.route in ('SA_OWN','SA_NOT_OWN','PPA')
                     and not exists(select 1 from kv where k='saPending:'||j.id and json_extract(v,'$.full')=1)))
               order by p.started is not null desc,j.priority>=5 desc,
@@ -787,6 +794,18 @@ def request_pc(i,path):
                      raw.decode('utf-8',errors='replace') if raw is not None else None,error))
         except Exception:
             logging.exception('PC 查询日志写入失败 %s',i)
+
+
+def cached_sa_pc(c,i):
+    row=c.execute('''select o.pc,o.at,o.discarded from alpha a left join pc_outcome o
+        on a.id=o.id and a.route=o.route where a.id=? and a.route in (?,?)''',(i,*SA_ROUTES)).fetchone()
+    if not row or row[2]:return None
+    partial=get(c,'saPC:'+i,{})
+    readings=[(row[1],row[0]),(partial.get('at'),partial.get('value'))]
+    valid=[(at,value) for at,value in readings if at and number(value) and -1<=value<=1 and current_evidence('pc',at,'')]
+    if not valid:return None
+    at,value=max(valid)
+    if value<.7:return dict(at=at,value=value)
 
 
 def sa_result(tests):
@@ -897,6 +916,11 @@ def process_correlation_check(i,path,ppa):
     with connect() as c:
         poll=c.execute('select * from sa_poll where id=?',(i,)).fetchone()
         pending=get(c,'saPending:'+i,{})
+        if not ppa:
+            # Revalidate at every poll; never renew a cached observation on reuse.
+            pending.pop('pc',None)
+            cached=cached_sa_pc(c,i)
+            if cached:pending['pc']=cached['value']
     attempt=poll['attempt'] if poll else 0
     if not pending.get('full'):
         return independent_correlations(i,pending,attempt,ppa)
@@ -953,6 +977,8 @@ def process_correlation_check(i,path,ppa):
                 if status!=200 or r.headers.get('Retry-After') or any(
                         t.get('result') in (None,'PENDING','ERROR') for t in tests):
                     state,reason='QUEUED','等待官方终验 SC / PC'
+                    if pc is None and cached:
+                        reason=f"复用 PC {cached['value']} · 等待官方终验完成"
                     c.execute("update jobs set state=?,reason=? where id=? and kind='check'",(state,reason,i))
                     c.execute('update sa_poll set ended=null where id=?',(i,))
                 elif missing:

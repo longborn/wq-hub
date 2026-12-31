@@ -183,7 +183,9 @@ def basket_readiness(c,a,*,check_quota=False):
     materials=[]
     snapshot={}
     description=None
-    if not problem and route in (*SA_ROUTES,'PPA'):
+    from backend.platform.verification import cached_sa_pc
+    cached_pc=cached_sa_pc(c,i) if route in SA_ROUTES else None
+    if route in (*SA_ROUTES,'PPA'):
         sa=route in SA_ROUTES
         saved=c.execute("select body,at from evidence where id=? and kind='details' and state='COMPLETE'",(i,)).fetchone()
         cached=get(c,'submitDetails:'+i,{})
@@ -193,7 +195,7 @@ def basket_readiness(c,a,*,check_quota=False):
             snapshot=super_snapshot(body)
         if not body:
             materials.append('提交预览时自动读取 BRAIN 资料')
-        elif live or local:
+        elif live or local or problem:
             from backend.platform.description_assist import clean
             description=description_fields(body,sa)
             _,issues=clean(description,sa)
@@ -226,7 +228,7 @@ def basket_readiness(c,a,*,check_quota=False):
         verdicts=vals,grade=grade,review=d.get("at"),
         remaining=quota.get('remaining'),
         quota_at=quota.get('at'),
-        evidence=times,
+        evidence=times,cachedPC=cached_pc,
     )
 
 def inspect_preview(i,action):

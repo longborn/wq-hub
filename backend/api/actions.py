@@ -286,7 +286,14 @@ def queue_rechecks(c,rows,scope):
     for a in rows:
         i=a['id']
         if i in sent or i not in active:continue
-        if i in estimates:put(c,'basketSC:'+i,estimates[i])
+        if i in estimates:
+            estimate=estimates[i]
+            put(c,'basketSC:'+i,estimate)
+            if estimate.get('value',-1)>=.7 and estimate.get('days',0)>=30:
+                reason=f"本地 SC {estimate['value']:.6f} ≥ 0.7 · {estimate['other']} · {estimate['days']} 个共同区间"
+                put(c,'rejectedSC:'+i,dict(estimate,route=a['route'],source='pool',reason=reason))
+                route_pc(c,i)
+                continue
         if c.execute("select 1 from jobs where id=? and kind='check' and state='QUEUED'",(i,)).fetchone():continue
         if enqueue(c,i,kinds=['details','check'],force=True):
             queued+=1
@@ -295,7 +302,7 @@ def queue_rechecks(c,rows,scope):
             elif a['route'] in SA_ROUTES:put(c,'saPending:'+i,dict(full=True,basket=True))
     high=sum(r.get('value',-1)>=.7 for r in estimates.values())
     matched=sum(bool(r['matched']) for r in estimates.values())
-    return dict(message=f'共 {len(rows)} 条，本地 SC 可比 {matched} 条，超限 {high} 条；新增重验 {queued} 条，已排队或跳过 {len(rows)-queued} 条',
+    return dict(message=f'共 {len(rows)} 条，本地 SC 可比 {matched} 条，超限废弃 {high} 条；新增重验 {queued} 条，已排队或跳过 {len(rows)-queued} 条',
                 total=len(rows),queued=queued,matched=matched,high=high)
 
 

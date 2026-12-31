@@ -93,18 +93,21 @@ class QueueTests(unittest.TestCase):
         data=dict(ids=ids,mode='basket')
         pnl={k:k for k in range(40)}
         with patch.object(actions,'returns',side_effect=lambda c,i:pnl if i in ('HIGH1','PEER1') else {}):
-            self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],5)
+            self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],4)
+            data['ids']=ids[1:]
             self.assertEqual(self.client.post('/api/checks',json=data).json()['queued'],0)
         with store.connect() as c:
             self.assertGreater(store.get(c,'basketSC:HIGH1')['value'],.99)
             self.assertIsNone(store.get(c,'basketSC:POWER1'))
             self.assertFalse(c.execute("select 1 from jobs where kind='pc'").fetchone())
-            self.assertEqual(c.execute("select count(*) from jobs where kind='check'").fetchone()[0],5)
+            self.assertEqual(c.execute("select count(*) from jobs where kind='check'").fetchone()[0],4)
+            self.assertFalse(c.execute("select 1 from basket where id='HIGH1'").fetchone())
+            self.assertFalse(verification.enqueue(c,'HIGH1',kinds=['pc']))
+            self.assertFalse(c.execute("select 1 from jobs where id='HIGH1'").fetchone())
         res=Mock(status_code=200,headers={},content=b'{}')
         with patch.object(verification,'remote',return_value=res),patch.object(verification,'assess'):
-            for i in ids[:3]:
-                fail=i=='HIGH1'
-                res.json.return_value=dict(checks=[dict(name='SELF_CORRELATION',result='FAIL' if fail else 'PASS',value=.8 if fail else .2)])
+            for i in ids[1:3]:
+                res.json.return_value=dict(checks=[dict(name='SELF_CORRELATION',result='PASS',value=.2)])
                 verification.process_job(dict(id=i,route='RA',kind='check',tries=0))
             with store.connect() as c:
                 self.assertEqual([r[0] for r in c.execute("select id from jobs where kind='pc'")],['NEED1'])
@@ -143,6 +146,34 @@ class QueueTests(unittest.TestCase):
             item=next(queue.queries(time.time()))
             self.assertEqual(item['state'],'done' if value<.5 else 'failed')
             self.assertIn('PPC',item['note'])
+
+    def test_sa_cached_pc_and_pending_materials(self):
+        from unittest.mock import Mock
+        from datetime import timedelta, timezone
+        from backend.platform.operator_ui import basket_readiness
+        i='MOCKSA'
+        at=(datetime.now(timezone.utc)-timedelta(days=29)).isoformat()
+        with store.connect() as c:
+            c.execute("insert into alpha(id,route) values(?,'SA_NOT_OWN')",(i,))
+            c.execute("insert into pc_outcome values(?,'SA_NOT_OWN',.32,?,null,null,0)",(i,at))
+            body=dict(selection=dict(code='x'),combo=dict(code='y'))
+            c.execute("insert into evidence values(?,'details',?,'COMPLETE',null,?)",(i,at,store.js(dict(body=body))))
+            verification.enqueue(c,i,kinds=['pc'])
+            store.put(c,'basketRecheckAt:'+i,store.now())
+            r=basket_readiness(c,dict(c.execute('select * from alpha').fetchone()))
+            self.assertTrue(r['materials'])
+            self.assertEqual(r['blockers'][0]['code'],'JOB_PENDING')
+            self.assertEqual(r['cachedPC']['at'],at)
+        response=Mock(status_code=200,content=b'{}',headers={})
+        response.json.return_value={'max':.4}
+        with patch.object(verification,'request_pc',return_value=response) as call:
+            verification.process_correlation_check(i,'/mock/check',False)
+            call.assert_called_once_with(i,'/alphas/'+i+'/correlations/self')
+        with store.connect() as c:
+            self.assertEqual(verification.cached_sa_pc(c,i)['at'],at)
+            c.execute('update pc_outcome set at=?',((datetime.now(timezone.utc)-timedelta(days=31)).isoformat(),))
+            self.assertIsNone(verification.cached_sa_pc(c,i))
+            self.assertFalse(c.execute("select 1 from evidence where kind='check'").fetchone())
 
     def test_sa_poll_and_partial_result(self):
         from unittest.mock import Mock
