@@ -1,5 +1,14 @@
 # WQ Hub
 
+## RA 并发调度
+
+「研究任务 → RA 并发调度」列出已认领、进行中的本地 RA 任务。选择保底批数或“仅借用”即授权自动执行该任务已绑定的合规队列。设置保存到 Hub 数据库，负责人变化后请重新核对。保底总和至多为 execution.max_inflight_batches 与 8 的较小值。空闲份额优先补足保底，再按已借数量轮转。仅借用为保底 0，退出调度停止新派发；在途批次继续收尾。每 5 秒刷新状态，改配在下一轮调度生效。复盘、截止时间、账户额度及限流继续生效。
+
+升级：在研究执行器空闲时运行 `python scripts/install_ra_scheduler.py "$env:WQ_SOURCE"`，向兼容的 tools/lib/runner.py 添加可选选批与分目录回执接口（原件备份为 runner.py.pre_hub，布局不匹配时停止安装）。沿用现有依赖，运行 `python -m unittest -q` 和 `npm run build` 后重启 Hub。无需迁移数据。
+
+研究端按任务准备独立 JSON 批次，顶层填写 route（RA）、hub_task_id、hub_actor 和 simulations。在 Hub 根目录执行 `python -m backend.tasks.ra_enqueue batch1.json batch2.json`，由共享执行器消费队列，回执写入各任务的 runs/<任务编号>/results_resume。手动 workflow run 和外部执行器使用各自的执行流程；加入调度后统一走入队命令，避免单独启动的 REGULAR 执行器占用共享锁。
+
+
 Hub 将 RA 和两类 SA 的 ProdCorr 缓存复用期设为 30 天。SA 独立查询命中缓存时仅补查 SC，研究评分复用 PC，RA 和两类 SA 经本地指标筛选、当前池 SC 和有效 PC 达标后即可人工确认，历史 /check 仅供参考，平台提交结果以真实回执为准。篮子分别列出缓存时间、待补资料和提交阻断。更新后运行 npm run build 并重启服务。官方终验返回明确 PC 时同步更新缓存，提交池变化仍按原规则复核终验。RA 和两类 SA 的 PC ≥ 0.7 进入废弃区，后续较低读数保留原超限裁决。PPA 沿用 PPC 规则。
 
 提交回读为 ACTIVE 且有提交时间后，Hub 用本机近四年日 PnL 比较该条与篮子内同地区 RA、Own SA 和 Not Own SA。至少 30 个共同区间、互相关 ≥ 0.7 时，冲突项移至废弃区，批次自动跳过；数据不足时保留。可在废弃区查看关联项和系数。沿用现有依赖和数据库，重启 Hub 生效。

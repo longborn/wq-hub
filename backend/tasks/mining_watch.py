@@ -21,7 +21,7 @@ def eligible(c,tid):
     if score and (json.loads(score[0]).get('feedback') or {}).get('blocked'):return
     rule=json.loads(row['body']).get('acceptance') or {}
     until=rule.get('dispatch_until')
-    if (rule.get('route')=='RA' and until and datetime.fromisoformat(until).timestamp()>time.time()
+    if (rule.get('route')=='RA' and (not until or datetime.fromisoformat(until).timestamp()>time.time())
             and s.get(c,'resumeRunner:'+tid)==row['owner']):
         return row['owner']
 
@@ -63,25 +63,48 @@ def scoped(rows,tid,owner,reserved):
     return keys
 
 
-def resume(tid):
+def resume():
     import workflow as wf
     from lib.common import ProcessLock
-    with ProcessLock(wf.LOCK):
-        db=wf.Store(wf.DB)
-        try:
+    from backend.tasks.ra_pool import Scheduler,board
+
+    class PoolStore(wf.Store):
+        def active_rows(self):
+            # Keep recovery, retries and queue statistics within opted-in tasks.
             with s.connect() as c:
-                owner=eligible(c,tid)
-                if not owner:return
-                reserved={r[0] for r in c.execute('select batch from task_batch_slot where task_id=?',(tid,))}
-            keys=scoped(db.active_rows(),tid,owner,reserved)
-            if not keys:return
+                owners={(t['id'],t['owner']) for t in board(c)['items'] if t['enabled']}
+            result=[]
+            for row in super().active_rows():
+                meta=json.loads(row['metadata'])
+                if meta.get('route')=='RA' and (meta.get('hub_task_id'),meta.get('hub_actor')) in owners:
+                    result.append(row)
+            return result
+
+    with ProcessLock(wf.LOCK):
+        db=PoolStore(wf.DB)
+        try:
             cfg=wf.policy()
             execution=cfg['execution']
-            out=s.SOURCE/'runs'/tid/'results_resume'
+            scheduler=Scheduler()
+            rows=db.active_rows()
+            due=[r for r in rows if r['state'] in ('QUEUED','RUNNING','FETCH_PENDING')
+                 and r['next_at']<=time.time() and all(p.get('type')=='REGULAR' for p in json.loads(r['payload']))]
+            if not scheduler.choose(due,rows,set(),set(),execution['max_inflight_batches']):return
+            scheduler.last=None
             client=wf.Client(execution['request_timeout_seconds'])
             client.login()
-            result=wf.run(db,client,execution,out,execution['daily_target'],execution['max_inflight_batches'],
-                          on_results=wf.result_monitor(out,cfg),allowed_keys=keys,simulation_type='REGULAR')
+            cache={}
+            def refresh():
+                for folder in scheduler.folders:
+                    for path in folder.glob('*.json'):
+                        stamp=path.stat().st_mtime_ns
+                        if path not in cache or cache[path][0]!=stamp:
+                            cache[path]=(stamp,wf.read_json(path))
+                if cache:
+                    docs=[(k,v[1]) for k,v in cache.items()]
+                    wf.atomic_json(s.SOURCE/'runs/shortlist_ra.json',wf.screen_report(docs,'RA',cfg))
+            result=wf.run(db,client,execution,s.SOURCE/'runs',execution['daily_target'],
+                          execution['max_inflight_batches'],simulation_type='REGULAR',hub_scheduler=scheduler,on_results=refresh)
             wf.atomic_json(s.SOURCE/'runs/summary.json',dict(observed_at=s.now(),**result))
         finally:db.close()
 
@@ -94,6 +117,7 @@ def processes():
         try:
             args=p.cmdline()
             if not any(Path(x).name in ('workflow.py','mining_watch.py','backend.tasks.mining_watch') for x in args):continue
+            if '--ra-pool' in args:found['pool']=p.pid
             if 'run' in args and '--execute' in args or '--resume' in args:
                 for x in args:
                     for part in Path(x).parts:
@@ -121,7 +145,7 @@ def observe():
             running=counts.get('RUNNING',0)+counts.get('SUBMITTING',0)
             queued=counts.get('QUEUED',0)
             fetch=counts.get('FETCH_PENDING',0)
-            pid=live.get(tid)
+            pid=live.get(tid) or (live.get('pool') if tid in enabled else None)
             stamp=max((at or 0 for state,_,at,_ in rows if state in ('RUNNING','SUBMITTING')),default=0)
             stalled=running and time.time()-stamp>900
             if stalled:label='执行停滞' if pid else '执行器失联'
@@ -151,28 +175,31 @@ def status():
 
 def worker():
     global _heartbeat
-    retry={}
+    retry=0
     while os.getenv('WQ_OFFLINE')!='1':
         try:
             rows=observe()
             # A heartbeat describes this server process, not durable task state.
             # Publish the whole snapshot without competing with batch receipts.
             _heartbeat=tuple(rows)
+            if not any(r['auto'] and r['due'] for r in rows):retry=0
+            if any(r['pid'] for r in rows):rows=[]
             for row in rows:
                 tid=row['id']
                 if row['pid'] or not row['auto'] or not row['due']:continue
-                if time.monotonic()<retry.get(tid,0):continue
-                retry[tid]=time.monotonic()+300
+                if time.monotonic()<retry:break
+                retry=time.monotonic()+60
                 path=s.BASE/'logs'/('resume-'+tid+'.log')
                 path.parent.mkdir(exist_ok=True)
                 with path.open('ab') as log:
-                    proc=subprocess.Popen([sys.executable,'-X','utf8','-u','-m','backend.tasks.mining_watch','--resume',tid],
+                    proc=subprocess.Popen([sys.executable,'-X','utf8','-u','-m','backend.tasks.mining_watch','--ra-pool'],
                         cwd=s.BASE,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 with s.connect() as c:s.event(c,'执行器续接',tid,dict(pid=proc.pid))
+                break
         except Exception:logging.exception('挖掘心跳')
-        time.sleep(20)
+        time.sleep(5)
 
 
-if __name__=='__main__' and sys.argv[1:2]==['--resume'] and os.getenv('WQ_OFFLINE')!='1':
+if __name__=='__main__' and sys.argv[1:2]==['--ra-pool'] and os.getenv('WQ_OFFLINE')!='1':
     os.chdir(s.SOURCE)
-    resume(sys.argv[2])
+    resume()

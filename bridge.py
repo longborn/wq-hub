@@ -74,7 +74,7 @@ def task_requirements(task_id:str):
     result=dict(owner=d['owner'],state=d['state'],acceptance=d['body'].get('acceptance'),request=d['body'].get('request'))
     if result['acceptance']:
         result.update(feedback=d['progress'].get('feedback'),binding=dict(hub_task_id=task_id,hub_actor=d['owner']),stop=d['progress']['stop'],
-            dispatch='本机 REGULAR 批次文件顶层或 SA requests[].metadata 写入 binding 两个字段，runner 自动登记和回传。其他执行器每批先调用 task_next_batch，仅 allowed=true 时派发，用 result_report 回传同批编号。stop=true 时停止新批次，收齐在途回执，交由本人提交。')
+            dispatch='已加入并发调度的 RA 任务用 python -m backend.tasks.ra_enqueue 批次文件 入队（route=RA），由共享执行器派发。本机 REGULAR 批次文件顶层或 SA requests[].metadata 写入 binding 两个字段，runner 自动登记和回传。其他执行器每批先调用 task_next_batch，仅 allowed=true 时派发，用 result_report 回传同批编号。stop=true 时停止新批次，收齐在途回执，交由本人提交。')
     return result
 
 @hub.tool()

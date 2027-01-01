@@ -430,6 +430,31 @@ def task_acceptance_status(i:str,details:bool=False):
         c.execute('begin immediate')
         return acceptance.evaluate(c,i,details)
 
+@app.get('/api/ra-pool')
+def ra_status():
+    from backend.tasks import mining_watch,ra_pool
+    with connect() as c:
+        data=ra_pool.board(c)
+        live={r['id']:r for r in mining_watch.status()}
+        for t in data['items']:
+            row=live.get(t['id'],{})
+            label=row.get('label','等待心跳')
+            if not t['enabled']:label='未加入'
+            elif not mining_watch.eligible(c,t['id']):label='暂停派发 · 查看验收'
+            t.update(label=label,running=row.get('running',0),queued=row.get('queued',0))
+    return data
+
+
+@app.post('/api/ra-pool')
+def ra_change(req:Request,b:dict):
+    from backend.tasks import ra_pool
+    if getattr(req.state,'agent',False):raise HTTPException(403,'仅本人可调整并发')
+    with connect() as c:
+        c.execute('begin immediate')
+        ra_pool.change(c,b)
+    return ra_status()
+
+
 @app.post('/api/task-dispatch')
 def task_dispatch(b:dict):
     with connect() as c:
