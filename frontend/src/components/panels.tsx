@@ -56,7 +56,7 @@ export function ProgressPanel({home,manage}:any){
  return <><h4>平台历史补全</h4><p>累计读取 {h.read??0} 条 · {h.pages??0} 页 · {h.done?'已到历史末尾':r.running?'正在向前补全':'已暂停'}</p>
  <small>{time(h.earliest)} — {time(h.latest)}</small>
  {h.error&&<p>最近异常 {h.error}，保留上一页位置</p>}
- <div className="tools"><button disabled={h.done} onClick={()=>manage('history',{enabled:!r.running})}><History/>{r.running?'本页后暂停':'从断点继续'}</button></div>
+ <div className="tools"><details className="fold"><summary>更多操作</summary><button disabled={h.done} onClick={()=>manage('history',{enabled:!r.running})}><History/>{r.running?'本页后暂停':'从断点继续'}</button></details></div>
  <small>按创建时间倒序，每次读取 100 条，终验优先。原始历史文件会占用本机磁盘空间。</small>
  <h4>最近备份</h4><p>{r.lastBackup||'待生成'} · 本机 SQLite 与归档清单</p><p>{home.savedBackup?.count??'—'} 条记录 · {home.savedBackup?.files??'—'} 份原始文件</p></>
 }
@@ -126,7 +126,7 @@ export function PyramidMatrix({initial,api,onRefreshGenius,syncing}:any){
    </div>
   </div>
   <div className="tools" style={{padding:'10px 0 8px'}}>
-   {PYR_PRESETS.map(([k,lbl])=><button type="button" key={k} className={preset===k?'active':''} disabled={busy} onClick={()=>load(k)}>{lbl}</button>)}
+   {PYR_PRESETS.map(([k,lbl])=><button data-variant={lbl} type="button" key={k} className={preset===k?'active':''} disabled={busy} onClick={()=>load(k)}>{lbl}</button>)}
    <input type="date" value={start} onChange={e=>setStart(e.target.value)} style={{width:142}}/>
    <span className="muted">至</span>
    <input type="date" value={end} onChange={e=>setEnd(e.target.value)} style={{width:142}}/>

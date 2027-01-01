@@ -49,7 +49,7 @@ export function Recommendations({compact,api,home,manage,detail,add,check,go}:an
    <p>平台、项目、稳健性全过优先。常规和 SA 各取前 50 条做组合比较，低于 40 分不主动推荐。与篮内或同组候选缺少可比 PnL、最大绝对互相关达到 0.70 或重复表达式及设置时，不同时推荐。纯 PPA 最多一条，排在最后。</p>
   </details>
   <p className={pause?'rec-risk':'rec-result'}>{running?'正在核对账户，刷新结束后才能入篮。':summary}</p>
-  <div className="rec-tabs">{Object.entries(groups).map(([key,label])=><button key={key} aria-pressed={key===tab} onClick={()=>select(key)}>{label} {counts[key]}</button>)}</div>
+  <div className="rec-tabs">{Object.entries(groups).map(([key,label])=><button data-variant={label} key={key} aria-pressed={key===tab} onClick={()=>select(key)}>{label} {counts[key]}</button>)}</div>
   {!rows.length&&<p className="rec-empty">{tab==='main'?'暂无可追加的推荐。可查看备选、待复查和阻断原因，或刷新账户核对额度。':'本组暂无记录。'}</p>}
   {rows.map((x,i)=><div className="rec-line" key={x.id}>
    <div>

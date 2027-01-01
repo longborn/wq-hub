@@ -70,6 +70,8 @@ def setup():
         create table if not exists personal(id text primary key,star int default 0,note text default '',rating text default '',flag text default '');
         create table if not exists basket(id text primary key,pos int);
         create table if not exists task(id text primary key,title text,state text,owner text,rev int,updated text,body text,mirror int);
+        create table if not exists ui_usage(at text,control text,context text,metric text,n integer);
+        create index if not exists usage_time on ui_usage(at);
         create table if not exists events(seq integer primary key,at text,actor text,kind text,target text,body text);
         create table if not exists jobs(id text,kind text,state text,tries int,due real,priority int,reason text,primary key(id,kind));
         create table if not exists pc_request_log(

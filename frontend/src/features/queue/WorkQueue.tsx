@@ -70,7 +70,7 @@ export function WorkQueue({compact,api,go,detail,limits,manage}:any){
  return <section className="wq-sheet">
   <div className="wq-line"><strong>运行中 {data?.counts.running??0}</strong><span className="muted">近 7 天任务 · 北京时间 {stamp(data?.at)} · 每 5 秒刷新</span><button aria-label="刷新任务队列" onClick={()=>refresh(t=>t+1)}><RefreshCw size={15}/></button></div>
   {warning&&<p role="alert">{warning}</p>}
-  <div className="wq-types">{Object.entries({'':'全部类型',...kinds}).map(([k,v])=><button key={k} data-kind={k} aria-pressed={k===type} onClick={()=>{choose(k);more(40)}}>{v} {k&&(data?.live[k]||0)}</button>)}</div>
+  <div className="wq-types">{Object.entries({'':'全部类型',...kinds}).map(([k,v])=><button data-variant={v} key={k} data-kind={k} aria-pressed={k===type} onClick={()=>{choose(k);more(40)}}>{v} {k&&(data?.live[k]||0)}</button>)}</div>
   {(!type||type==='mine')&&data?.runners?.map(r=><div className="wq-line" key={r.id}>
    <strong>{r.id} · {r.label}</strong><span>在途 {r.running} 批 · 排队 {r.queued} 批 · 待取回 {r.fetch} 批</span>
    <span className="muted">{r.auto?'自动续接 · ':''}心跳检查 {stamp(r.at)}</span>

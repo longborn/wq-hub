@@ -1,0 +1,3 @@
+.fold{margin:6px 0}.fold>summary{color:var(--muted);padding:7px 4px;font-size:13px}.fold[open]{padding:6px;border:1px solid var(--line);border-radius:9px}
+.usage-row{display:grid;grid-template-columns:1fr auto;gap:12px;border-top:1px solid var(--line);padding:12px 0;font-size:13px}
+.usage-row>div:last-child{text-align:right}.usage-row small{display:block;color:var(--muted);margin-top:4px}.usage .tools input{flex:1;min-width:110px}
