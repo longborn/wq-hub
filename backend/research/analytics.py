@@ -338,6 +338,8 @@ def date_window_preset(preset='quarter', today_est=None):
     """Compute (start_date_str, end_date_str, label) for Quarter / Month / VF 3-month sliding windows."""
     today = today_est or datetime.now(NY).date()
     y, m = today.year, today.month
+    if preset.startswith('past') and preset[4:] in ('1','2','3','4'):
+        y,m = _add_months(y,m,-3*int(preset[4:]))
     if preset == 'month':
         s, e = _month_bounds(y, m)
         return s.isoformat(), e.isoformat(), f'本月 ({y}-{m:02d})'
@@ -356,7 +358,7 @@ def date_window_preset(preset='quarter', today_est=None):
     q_start_m = q_idx * 3 + 1
     s, _ = _month_bounds(y, q_start_m)
     _, e = _month_bounds(y, q_start_m + 2)
-    return s.isoformat(), e.isoformat(), f'本季度 ({y}-Q{q_idx+1})'
+    return s.isoformat(), e.isoformat(), f'{y}-Q{q_idx+1}'
 
 
 def _est_date_str(iso_ts):
@@ -464,13 +466,6 @@ def pyramid_matrix(c, base_pyramids=None, preset='quarter', start=None, end=None
                 cats_set.add(cn)
                 bump(cn, col, useless=inactive)
 
-    # Fallback: if viewing current quarter and no local submitted rows matched yet, use base_pyramids alphaCount
-    used_base_fallback = False
-    if matched_alphas == 0 and preset_used == 'quarter' and base_counts:
-        used_base_fallback = True
-        for (cid, col), val in base_counts.items():
-            counts[(cid, col)] = {'count': val['count'], 'useless': val['useless']}
-
     columns = sorted(cols_set, key=_region_sort_key)
     # Build two-level region header spans
     region_groups = []
@@ -519,7 +514,7 @@ def pyramid_matrix(c, base_pyramids=None, preset='quarter', start=None, end=None
         'label': label,
         'threshold': threshold,
         'matched_alphas': matched_alphas,
-        'fallback': used_base_fallback,
+        'fallback': False,
         'lit_towers': lit_towers,
         'total_towers': total_towers,
         'region_groups': region_groups,

@@ -121,7 +121,8 @@ def _submission_alerts(c,a,d,problem):
                 message=f'此 Alpha 命中 {len(towers)} 个金字塔（超过 2 塔），提交后不计入有效点塔统计。',
             ))
         else:
-            inv=get(c,'inventory',{}) or {}
+            from backend.research.coverage_hub import current_inventory
+            inv=current_inventory(c)
             pyr_counts=inv.get('pyramids') or {}
             threshold=cfg['pyramid_completion']['min_alpha_count']
             if inv.get('complete') and all(pyr_counts.get(t,0)>=threshold for t in towers):

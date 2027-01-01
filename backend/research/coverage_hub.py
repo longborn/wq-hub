@@ -89,21 +89,39 @@ def field_ids(c,ids):
         if row and not row[1].startswith('SA'):names.update(features(row[0])[0])
     return names
 
+from backend.research.analytics import _est_date_str
+
+def current_inventory(c):
+    inv=get(c,'inventory',{}) or {}
+    return inv if inv.get('quarter')==_quarter_bounds()[0] else {}
+
 def rebuild():
     quarter,start,end=_quarter_bounds()
+    rows=[]
     with connect() as c:
-        rows=[json.loads(r[0]) for r in c.execute("select asset from alpha where asset is not null and substr(submitted,1,10)>=? and substr(submitted,1,10)<?",(start,end))]
         at=get(c,'poolAt')
-    rows=[x for x in rows if x.get('type')=='REGULAR' and x.get('status')=='ACTIVE']
-    if not rows:return
-    inv=build_quarter_inventory({'regular_rows':rows,'observed_at':at})
-    inv['pyramids']=dict(Counter(p['name'] for x in rows for p in x.get('pyramids') or [] if p.get('name')))
-    inv['complete']=bool(at and (datetime.now(timezone.utc)-parse(at)).days<7 and all(x.get('regular',{}).get('code') for x in rows))
+        for sub,raw in c.execute("select submitted,asset from alpha where asset is not null and submitted is not null"):
+            day=_est_date_str(sub)
+            if not day or not start<=day<end:continue
+            asset=json.loads(raw)
+            if asset.get('type')=='REGULAR' and asset.get('status')=='ACTIVE':
+                rows.append(dict(asset,dateSubmitted=day))
+    inv=build_quarter_inventory({'regular_rows':rows,'observed_at':at},quarter=quarter)
+    counts=Counter()
+    for row in rows:
+        names={p['name'] for p in row.get('pyramids') or [] if p.get('name')}
+        if len(names)<=2:counts.update(names)
+    inv['pyramids']=dict(counts)
+    inv['complete']=bool(at and (_est_date_str(at) or '')>=start and
+                         (datetime.now(timezone.utc)-parse(at)).days<7 and
+                         all((x.get('regular') or {}).get('code') for x in rows))
     with connect() as c:
-        if get(c,'poolAt')==at:put(c,'inventory',inv)
+        if get(c,'poolAt')==at and quarter==_quarter_bounds()[0]:
+            put(c,'inventory',inv)
+            put(c,'inventory:'+quarter,inv)
 
 def delta(c,ids):
-    inv=get(c,'inventory',{})
+    inv=current_inventory(c)
     catalog=field_lookup_map(c)
     fields=set(inv.get('used_fields',[]))
     def datasets(names):return {catalog[n]['dataset'] for n in names if catalog.get(n,{}).get('dataset')}

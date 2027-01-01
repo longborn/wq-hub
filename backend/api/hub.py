@@ -165,7 +165,7 @@ PYR_ABBR={
 }
 
 def _pyramid_ctx(c):
-    inv=get(c,'inventory',{}) or {}
+    inv=coverage.current_inventory(c)
     return inv.get('pyramids') or {},cfg['pyramid_completion']['min_alpha_count']
 
 def _extract_pyramids(m,asset,mult_info,pyr_ctx):
@@ -342,7 +342,7 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
     if gate=='mult':
         base_where.append('a.mult>1')
     if unlit=='1':
-        inv=get(c,'inventory',{}) or {}
+        inv=coverage.current_inventory(c)
         thr=cfg['pyramid_completion']['min_alpha_count']
         lit=sorted(k for k,v in (inv.get('pyramids') or {}).items() if isinstance(v,(int,float)) and v>=thr)
         base_where.append("coalesce(a.route,'') not like 'SA%'")
@@ -605,7 +605,6 @@ def home():
     th=read(STATE/'ppa_themes.json')
     themes=th.get('active_ppa_themes',[])+th.get('other_active_themes_not_ppa_eligibility',[])
     themes=[{k:t.get(k) for k in ['name','region','delay','start_date','end_date_as_announced','regular_multiplier','requirement','announcement_id','underutilized_fields_required','recommended_dataset_ids_by_region']} for t in themes if (t.get('end_date_as_announced') or '')>=now()[:10] and (t.get('start_date') or '')<=now()[:10]]
-    inv=read(max(STATE.glob('inventory_*.json'),default=None))
     pool=read(STATE/'submitted_pool.json')
     with connect() as c:
         coarse=research_status.coarse_ids(c,cfg)
@@ -682,4 +681,4 @@ def home():
         if genius_live.get('summary',{}).get('leaderboard'):
             lb=genius_live['summary']['leaderboard']
             board={k:lb.get(k) for k in ['geniusLevel','rank','pyramidCount','alphaCount','combinedPowerPoolAlphaPerformance']}
-        return dict(cooldown=cooldown_until(c,'pc'),refreshInterval=get(c,'refreshInterval',0),savedBackup=get(c,'savedBackup',{}),resources=account.resources(c),cover=coverage.delta(c,[]),board=board,genius=genius_data,pyramidMatrix=pyr_matrix,info=get(c,'info',{}),quota=quota,account=ACCOUNT,stats=stats,todos=todos,basket=basket,trend=trend,themes=themes,themeAt=th.get('updated_at'),priorities=strategy.get('priorities'),ranks=genius_data['reference_ranks'],geniusAt=genius_data.get('at'),inventory=get(c,'inventory',inv),pyramids=base_pyrs,jobs=jobs[:40],pending=pending_jobs,queueSummary=dict(fast=fast_jobs,slow=slow_jobs,unknown=unknown_jobs),tasks=many(c,"select id,title,state,owner,updated,rev,mirror,json_extract(summary,'$.qualified') qualified,json_extract(summary,'$.target') target from task left join task_score on task_score.task_id=task.id order by mirror,updated desc"),hiddenMirrors=len(get(c,'hiddenTasks',[])),sources=many(c,'select * from sources'),events=many(c,'select * from events order by seq desc limit 12'),busy=busy.locked(),**{k:get(c,k) for k in ['localAt','scan','poolAt','autoBudget','syncError','livePool']})
+        return dict(cooldown=cooldown_until(c,'pc'),refreshInterval=get(c,'refreshInterval',0),savedBackup=get(c,'savedBackup',{}),resources=account.resources(c),cover=coverage.delta(c,[]),board=board,genius=genius_data,pyramidMatrix=pyr_matrix,info=get(c,'info',{}),quota=quota,account=ACCOUNT,stats=stats,todos=todos,basket=basket,trend=trend,themes=themes,themeAt=th.get('updated_at'),priorities=strategy.get('priorities'),ranks=genius_data['reference_ranks'],geniusAt=genius_data.get('at'),inventory=coverage.current_inventory(c),pyramids=base_pyrs,jobs=jobs[:40],pending=pending_jobs,queueSummary=dict(fast=fast_jobs,slow=slow_jobs,unknown=unknown_jobs),tasks=many(c,"select id,title,state,owner,updated,rev,mirror,json_extract(summary,'$.qualified') qualified,json_extract(summary,'$.target') target from task left join task_score on task_score.task_id=task.id order by mirror,updated desc"),hiddenMirrors=len(get(c,'hiddenTasks',[])),sources=many(c,'select * from sources'),events=many(c,'select * from events order by seq desc limit 12'),busy=busy.locked(),**{k:get(c,k) for k in ['localAt','scan','poolAt','autoBudget','syncError','livePool']})

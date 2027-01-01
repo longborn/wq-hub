@@ -99,7 +99,7 @@ export function Annual({pnl,yearly,onFetchYearly}:any){
  </div>
 }
 
-const PYR_PRESETS:[string,string][]=[['quarter','本季度'],['month','本月'],['vf0','VF M-2~M'],['vf1','VF M-3~M-1'],['vf2','VF M-4~M-2'],['vf3','VF M-5~M-3']]
+const PYR_PRESETS:[string,string][]=[['quarter','本季度'],['past1','上季度'],['past2','前 2 季'],['past3','前 3 季'],['past4','去年同期'],['month','本月'],['vf0','VF M-2~M'],['vf1','VF M-3~M-1'],['vf2','VF M-4~M-2'],['vf3','VF M-5~M-3']]
 export function PyramidMatrix({initial,api,onRefreshGenius,syncing}:any){
  const [data,setData]=useState<any>(initial)
  const [preset,setPreset]=useState('quarter')
@@ -122,7 +122,7 @@ export function PyramidMatrix({initial,api,onRefreshGenius,syncing}:any){
    <div><h3 style={{display:'inline-flex',alignItems:'center',gap:7}}><Layers size={16}/>金字塔分布矩阵</h3>{data&&<span className="muted" style={{marginLeft:10}}>{data.label} · 已点亮 <b>{data.lit_towers}</b> / {data.total_towers} 塔（门槛 ≥{data.threshold}）· 匹配 {data.matched_alphas} 条{data.fallback?' · 平台快照':''}</span>}</div>
    <div className="row" style={{gap:6}}>
     <button type="button" className={onlyUnlit?'active':''} onClick={()=>setOnlyUnlit(!onlyUnlit)}>{onlyUnlit?'显示全部':'仅看未点亮'}</button>
-    {onRefreshGenius&&<button type="button" disabled={syncing} onClick={onRefreshGenius}><RefreshCw size={13}/>{syncing?'同步中':'刷新金字塔'}</button>}
+    {onRefreshGenius&&<button type="button" disabled={syncing} onClick={onRefreshGenius}><RefreshCw size={13}/>{syncing?'同步中':'刷新金字塔和覆盖库存'}</button>}
    </div>
   </div>
   <div className="tools" style={{padding:'10px 0 8px'}}>

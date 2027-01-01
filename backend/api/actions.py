@@ -45,7 +45,10 @@ def manage(b:dict):
             error=''
             try:
                 if op=='resource':account.refresh_resources()
-                elif op=='genius':account.refresh_genius()
+                elif op=='genius':
+                    refresh_pool()
+                    account.refresh_genius()
+                    coverage.rebuild()
                 elif op=='sync_catalog':coverage.sync_catalog(b.get('region') or 'USA',int(b.get('delay',1)),b.get('universe') or 'TOP3000')
                 else:coverage.load_fields(fields)
             except Exception as ex:

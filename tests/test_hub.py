@@ -1186,6 +1186,23 @@ class HubTest(unittest.TestCase):
         self.assertEqual(res_nopool['mis']['method'],'exact')
         self.assertEqual({d['id'] for d in res_nopool['mis']['dropped']},{'C02','C04'})
 
+    def test_empty_quarter_resets_coverage(self):
+        from datetime import date
+        from backend.research import analytics
+        self.assertEqual(analytics.date_window_preset('past1',date(2025,1,1))[:2],('2024-10-01','2024-12-31'))
+        self.assertEqual(analytics._est_date_str('2025-01-01T02:00:00Z'),'2024-12-31')
+        with s.connect() as c:
+            s.put(c,'inventory',dict(quarter='2000Q1',used_fields=['example'],pyramids={'example':4}))
+            self.assertFalse(a.coverage.current_inventory(c))
+            s.put(c,'poolAt',s.now())
+        a.coverage.rebuild()
+        with s.connect() as c:
+            inv=a.coverage.current_inventory(c)
+            self.assertTrue(inv['complete'])
+            self.assertEqual((inv['used_fields'],inv['used_operators'],inv['pyramids']),([],[],{}))
+            matrix=analytics.pyramid_matrix(c,[dict(region='USA',delay=1,category='PV',alphaCount=9)])
+            self.assertEqual((matrix['total_towers'],matrix['lit_towers']),(1,0))
+
     def test_p0_ba_pyramid_matrix_and_genius_live(self):
         from backend.research import analytics as an
         from datetime import date
@@ -1268,7 +1285,7 @@ class HubTest(unittest.TestCase):
 
         # 2. Alpha center advanced filters (unlit, max_ops, max_pc, max_sc, min_sh)
         with s.connect() as c:
-            s.put(c,'inventory',{'complete':True,'pyramids':{'USA/D1/PV':5,'USA/D1/MODEL':1}})
+            s.put(c,'inventory',{'quarter':a.coverage._quarter_bounds()[0],'complete':True,'pyramids':{'USA/D1/PV':5,'USA/D1/MODEL':1}})
             s.ingest(c,{'id':'FLT01','route':'RA','expression':'rank(ts_mean(close,5))','settings':{'region':'USA','delay':1},'is':{'sharpe':2.4,'fitness':1.5}},'test')
             s.ingest(c,{'id':'FLT02','route':'RA','expression':'rank(ts_mean(ts_rank(ts_std_dev(ts_delta(close,1),5),5),5))','settings':{'region':'USA','delay':1},'is':{'sharpe':1.8,'fitness':1.1}},'test')
             c.execute("update alpha set stage='ACTIVE',mult_info=?,meta=? where id='FLT01'",(s.js({'pyramids':[{'name':'USA/D1/MODEL'}]}),s.js({'metrics':{'prod_corr':0.42,'self_corr':0.31}})))
@@ -1385,7 +1402,7 @@ class HubTest(unittest.TestCase):
 
     def test_alpha_pyramids_abbr_and_lit_status(self):
         with s.connect() as c:
-            s.put(c,'inventory',{'complete':True,'pyramids':{'USA/D1/MODEL':7,'USA/D1/SHORTINTEREST':1}})
+            s.put(c,'inventory',{'quarter':a.coverage._quarter_bounds()[0],'complete':True,'pyramids':{'USA/D1/MODEL':7,'USA/D1/SHORTINTEREST':1}})
             s.ingest(c,{'id':'PYV01','route':'RA','expression':'rank(close)','settings':{'region':'USA','delay':1},'is':{'sharpe':2.1,'fitness':1.4}},'test')
             s.ingest(c,{'id':'PYV02','route':'RA','expression':'rank(open)','settings':{'region':'USA','delay':1},'is':{'sharpe':1.9,'fitness':1.2}},'test')
             c.execute("update alpha set stage='ACTIVE',mult_info=? where id='PYV01'",(s.js({'pyramids':[{'name':'USA/D1/MODEL','multiplier':1.3}]}),))
