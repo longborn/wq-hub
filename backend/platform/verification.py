@@ -458,7 +458,8 @@ def local_signals(c,aid=None):
         left join pc_outcome o on o.id=a.id and o.route=a.route
         left join kv d on d.k='decision:'||a.id left join kv k on k.k='study_ppc:'||a.id
         where s.representative=s.id and (s.phase='CORRELATED' or (s.phase='PLATFORM' and
-          exists(select 1 from screen_log l where l.id=s.id and l.reason in ('passed','CORRELATED'))))
+          ((a.route in ('RA','SA_OWN','SA_NOT_OWN') and a.gate_pass=1) or
+           exists(select 1 from screen_log l where l.id=s.id and l.reason in ('passed','CORRELATED')))))
           and a.submitted is null and coalesce(a.stage,'') not in ('RETIRED','PARKED','SUBMITTED')
           and coalesce(o.discarded,0)=0""" + (' and s.id=?' if aid else ''),(aid,) if aid else ())
     ready={}
@@ -510,7 +511,7 @@ def signal_status(c,a,d,*,submission=False):
             return {},dict(code='PPC_LIMIT',message=f'PPC {ppc} 超限',fix=None)
     recheck=get(c,'basketRecheckAt:'+i)
     if local and route in ('RA',*SA_ROUTES) and (recheck or get(c,'basketSC:'+i) or
-            (submission and c.execute('select 1 from basket where id=?',(i,)).fetchone())):
+            submission):
         evidence=local_review(c,i)
         if evidence:return evidence,None
         if not current_evidence('pc',local.get('at'),''):

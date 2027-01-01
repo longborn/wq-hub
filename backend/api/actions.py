@@ -246,8 +246,9 @@ def personal_batch(b:dict):
     return {'updated':updated,'skipped':skipped,'message':f'已批量更新 {updated} 条'+(f'（跳过 {skipped} 条）' if skipped else '')}
 
 def sc_pool(c,region):
-    return [r[0] for r in c.execute("""select id from alpha where region=? and submitted is not null
-        and json_extract(asset,'$.status')='ACTIVE' order by id""",(region,))]
+    # Sort the small submitted subset instead of scanning all Alpha IDs in order.
+    return sorted(r[0] for r in c.execute("""select id from alpha where region=? and submitted is not null
+        and json_extract(asset,'$.status')='ACTIVE'""",(region,)))
 
 
 def sc_version(c,region,pool):

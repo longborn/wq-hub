@@ -285,7 +285,7 @@ class Release(unittest.TestCase):
 
     def test_direct_sa_without_details_or_check(self):
         i='DIRECT1'
-        doc=dict(id=i,author=st.ACCOUNT,type='SUPER',settings={},status='UNSUBMITTED',
+        doc=dict(id=i,author=st.ACCOUNT,type='SUPER',settings={'region':'USA'},status='UNSUBMITTED',
                  selection=dict(code='own'),combo=dict(code='1'))
         with st.connect() as c:
             st.ingest(c,doc,'test')
@@ -295,7 +295,7 @@ class Release(unittest.TestCase):
         doc.update(name='Example')
         doc['selection']['description']='S'*120+'.'
         doc['combo']['description']='C'*120+'.'
-        with patch.object(op,'current',return_value=doc):
+        with patch.object(op,'current',return_value=doc), patch('backend.api.actions.returns',return_value={k:k for k in range(40)}):
             ready=op.prepare_preview(i,'submit')
             self.assertTrue(ready.get('confirmation'),ready)
             self.assertEqual(op.preview(i,'submit')['id'],i)

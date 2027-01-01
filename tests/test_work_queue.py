@@ -180,6 +180,26 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(item['state'],'done' if value<.5 else 'failed')
             self.assertIn('PPC',item['note'])
 
+    def test_legacy_platform_rows_reuse_pc_with_current_sc(self):
+        from backend.platform.operator_ui import basket_readiness
+        with store.connect() as c:
+            for n,route in enumerate(('RA','SA_OWN','SA_NOT_OWN')):
+                i=f'PAST{n}'
+                c.execute("insert into alpha(id,region,route,gate_pass) values(?,'USA',?,1)",(i,route))
+                c.execute("insert into screen_result values(?,?,1,'PLATFORM')",(i,i))
+                c.execute("insert into pc_outcome values(?,?,.4,?,null,null,0)",(i,route,store.now()))
+                store.put(c,'basketRecheckAt:'+i,store.now())
+                a=c.execute('select * from alpha where id=?',(i,)).fetchone()
+                with patch.object(actions,'returns',return_value={k:k for k in range(40)}):
+                    self.assertEqual(actions.local_sc_gate(c,a),'')
+                    self.assertTrue(basket_readiness(c,a)['ok'])
+                    store.put(c,'poolChange',str(n))
+                    self.assertFalse(basket_readiness(c,a)['ok'])
+                    self.assertEqual(actions.local_sc_gate(c,a),'')
+                    self.assertTrue(basket_readiness(c,a)['ok'])
+                c.execute("update pc_outcome set at='2020-01-01T00:00:00Z' where id=?",(i,))
+                self.assertFalse(basket_readiness(c,a)['ok'])
+
     def test_screened_local_review_supersedes_pending_check(self):
         from backend.platform.operator_ui import basket_readiness
         with store.connect() as c:
