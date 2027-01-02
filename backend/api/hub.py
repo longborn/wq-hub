@@ -345,13 +345,15 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
                 and json_extract(a.meta,'$.pyramid') not in (select value from json_each(?)))
         )""")
         base_args+=[js(lit),js(lit)]
-    if max_ops or sort in ('ops','推荐'):
-        if get(c,'opsCountVer')!=OPS_COUNT_VER or c.execute("select 1 from alpha where ops_count is null and code is not null and coalesce(route,'') not like 'SA%' limit 1").fetchone():
-            _backfill_ops_count(c)
+    # The scheduler owns the migration. Reads can race it on a large ledger.
+    ops_expr='a.ops_count'
+    if (max_ops or sort in ('ops','推荐')) and get(c,'opsCountVer')!=OPS_COUNT_VER:
+        c.create_function('genius_count',1, count_operators, deterministic=True)
+        ops_expr="case when coalesce(a.route,'') not like 'SA%' then genius_count(a.code) end"
     if max_ops:
         try:
             op_lim=int(max_ops)
-            base_where.append("a.ops_count is not null and a.ops_count<=?")
+            base_where.append(f"({ops_expr})<=?")
             base_args.append(op_lim)
         except ValueError:pass
     if max_pc:
@@ -418,6 +420,7 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
     tail=' where '+' and '.join(where)
     if spec:
         expr,default_dir,_,no_null=spec
+        if sort=='ops':expr=ops_expr
         if sort=='stage':
             c.create_function('display_stage',2,lambda i,s:research_status.display_stage(i,s,coarse))
             expr='display_stage(a.id,a.stage)'
@@ -432,7 +435,7 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
             if ops is None or ops>execution['max_distinct_operators']:return None
             return sh-operator_penalty(ops,execution)/100
         c.create_function('genius_adjusted',3,adjusted)
-        order_sql=f"case {grade_sql} when 'S' then 1 when 'A' then 2 when 'B' then 3 when 'C' then 4 else 5 end,a.sh is null,genius_adjusted(a.sh,a.ops_count,a.route) desc,a.id"
+        order_sql=f"case {grade_sql} when 'S' then 1 when 'A' then 2 when 'B' then 3 when 'C' then 4 else 5 end,a.sh is null,genius_adjusted(a.sh,{ops_expr},a.route) desc,a.id"
     else:
         order_sql="a.sh is null,a.sh desc,a.id"
     if not route:count=counts[group] if group in counts else ra_cnt+sa_cnt

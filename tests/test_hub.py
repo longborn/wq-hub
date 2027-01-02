@@ -1447,6 +1447,11 @@ class HubTest(unittest.TestCase):
             self.screen_fixture(c)
         asc=self.client.get('/api/alphas',params={'tab':'研究池','group':'RA','sort':'ops','order':'asc'}).json()['items']
         self.assertEqual([(x['id'],x['ops']) for x in asc],[('OP001',3),('OP002',5)])
+        from backend.api import hub
+        with s.connect() as c:
+            self.assertEqual(s.get(c,'opsCountVer'),'platform_v1')
+            hub._backfill_ops_count(c)
+            self.assertEqual(c.execute("select ops_count from alpha where id='OP002'").fetchone()[0],5)
         desc=self.client.get('/api/alphas',params={'tab':'研究池','group':'RA','sort':'ops','order':'desc'}).json()['items']
         self.assertEqual([x['id'] for x in desc],['OP002','OP001'])
         filt=self.client.get('/api/alphas',params={'tab':'研究池','group':'RA','max_ops':'4'}).json()['items']

@@ -93,13 +93,13 @@ def managed(c,i):
 
 def match(c,a,r,item):
     i=a['id']
+    if a['route'] in ('RA','PPA'):
+        item.update(store.complexity(a['code'], verify.cfg['execution']))
     if a['submitted']:return '已提交'
     if a['stage'] in ('RETIRED','PARKED','SUBMITTED') or a['flag'] in ('暂搁','待优化','待复查'):return '已淘汰、停放或待复查'
     if a['route']!=r['route']:return '路线不符'
-    if a['route'] in ('RA','PPA'):
-        item.update(store.complexity(a['code'], verify.cfg['execution']))
-        if item['operatorBlocked']:
-            return 'Genius 算子待核' if item['ops'] is None else 'Genius 算子超限'
+    if item.get('operatorBlocked'):
+        return 'Genius 算子待核' if item['ops'] is None else 'Genius 算子超限'
     if a['route']=='RA':
         failures=verify.research_status.metric_failures(a,verify.cfg)
         if failures:return 'RA 粗筛：'+'、'.join(failures)
