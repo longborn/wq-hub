@@ -124,6 +124,8 @@ def precheck(row, raw, settings, cfg, themes, meta):
     if not row['code'] or any(raw.get(k) != row[v] for k,v in
                               [('sharpe','sh'),('fitness','fit'),('turnover','turn')]):
         return 'inconsistent'
+    if route in ('RA','PPA') and store.complexity(row['code'],cfg['execution'])['operatorBlocked']:
+        return 'genius_operators'
     problems = research_status.metric_failures(row, cfg)
     if problems:
         return problems[0]
@@ -151,7 +153,8 @@ def precheck(row, raw, settings, cfg, themes, meta):
                 'DATA_USAGE:UNDERUTILIZED' not in classify_alpha(raw)['classification_ids']):
             return 'theme'
         code = row['code']
-        ops = store.count_operators(code, exclude_backfill=True)
+        # PPA platform eligibility has a separate occurrence limit.
+        ops = len(store.operator_calls(code))
         if ops is None or ops > 8 or not 1 <= len(fields(code)) <= 3:
             return 'structure'
     metrics = dict(raw)

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from backend.platform import account_sync as account
 from backend.research import analytics
 from backend.research import coverage_hub as coverage
-from lib.simulation_guard import operator_calls
+from backend.storage.storehub import complexity
 from backend.platform import operator_ui
 from backend.platform import verification as verify
 from backend.storage.storehub import STATE, connect, get, ingest, now, put, read, valid
@@ -258,17 +258,12 @@ def score(c, row, rd, decision, info, metrics, yearly):
         if remaining is not None and remaining < info['days']:
             parts[0] = max(0,parts[0]-4)
             warnings.append('非自有季度额度稀缺，保留 4 分机会成本')
-    if route == 'RA':
-        penalties = verify.cfg['execution']['signal_hygiene']['ra_operator_penalty']
-        try:
-            n_ops = len(operator_calls(row['code']))
-        except ValueError:
-            warnings.append('算子次数待核')
-        else:
-            penalty = penalties.get(str(min(n_ops,8)),0)
-            if penalty:
-                parts[0] = round(parts[0]-penalty,1)
-                warnings.append(f'{n_ops} 次算子，复杂度扣 {penalty} 分')
+    if not sa:
+        profile = complexity(row['code'],verify.cfg['execution'])
+        penalty = profile['operatorPenalty']
+        if penalty:
+            parts[0] = round(parts[0]-penalty,1)
+            warnings.append(f"Genius {profile['ops']} 种算子，复杂度扣 {penalty} 分")
     if rd['pure_ppa']:
         warnings.append('纯 PPA 放在最后，请另核当月余额及活动资格')
     return dict(id=aid,route=route,region=row['region'],grade=grade,sh=sh,fit=fit,corr=corr,
@@ -397,6 +392,9 @@ def build(c, returns, yearly, pools=None):
             if rd['materials']:bucket = 'materials'
             reasons = rd['materials']+[b['message'] for b in blockers]
             groups[bucket].append(dict(basic,reason='；'.join(reasons) or pause or '已标记待复查'))
+            continue
+        if r['route'] in ('RA','PPA') and complexity(r['code'],verify.cfg['execution'])['operatorBlocked']:
+            groups['blocked'].append(dict(basic,reason='Genius 算子种类超限或待核'))
             continue
         x = score(c,r,rd,d,info,metrics,yearly)
         ready.append(dict(x,cost=cost))

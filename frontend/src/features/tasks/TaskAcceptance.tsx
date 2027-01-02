@@ -47,12 +47,13 @@ export function TaskScore({task,refresh,detail,check}){
   {p.runner&&!p.stop&&<p>{p.runner.auto?'自动续接 · ':''}在途 {p.runner.running} 批 · 排队 {p.runner.queued} 批 · 待取回 {p.runner.fetch} 批 · 心跳检查 {new Date(p.runner.at).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'})}</p>}
   <p>{r.route} · {r.region||'全部地区'} {r.delay!=null?'D'+r.delay:''} {r.category||''} · {p.pyramid?'独立候选':'达标'} {p.qualified} / {p.target}</p>
   {p.dispatch_until && <p>官方终验通过 {p.verified} · 同族择优及互相关在提交推荐时检查 · 还差 {p.shortfall} 条<br/>达标即停派，最晚 {new Date(p.dispatch_until).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}（北京时间）停派，继续接收在途结果。</p>}
+  {p.operatorPolicy&&<p>{p.operatorPolicy.method} · 上限 {p.operatorPolicy.limit} 种 · {Object.entries(p.operatorPolicy.penalties).map(([n,v])=>n+' 种扣 '+v+' 分').join('，')} · 达标中扣分 {p.operatorPolicy.penalized} 条 · 超限或待核 {p.operatorPolicy.blocked} 条</p>}
   {p.feedback&&<section>
     <strong>{p.feedback.blocked?'等待 Agent 复盘':p.feedback.due?'请边跑边复盘':'本轮反馈'} · 新增 {p.feedback.new} 条</strong>
     <p>每 {p.feedback.interval} 条复盘 · 距复盘停派余 {p.feedback.remaining} 条回执 · 近期样本 {p.feedback.sample}</p>
     {p.feedback.last&&<p>上轮调整：{p.feedback.last.change} · 下一步：{p.feedback.last.next}</p>}
-    <details><summary>家族反馈 · 按命中数排序，最多展示 30 组</summary>
-    {p.feedback.groups.map(g=><p key={g.family}>{g.family} · {g.n} 条 · 最高 Sharpe {g.peak} · 双达标 {g.hits} · PC 超限 {g.pcFail} · {g.action}</p>)}</details>
+    <details><summary>家族反馈 · 按扣分后命中数排序，最多展示 30 组</summary>
+    {p.feedback.groups.map(g=><p key={g.family}>{g.family} · {g.n} 条 · 最高 Sharpe {g.peak} · 双达标 {g.hits} · 折算 {g.adjustedHits??g.hits} · PC 超限 {g.pcFail} · {g.action}</p>)}</details>
   </section>}
   {p.pyramid?.pairLimit && <p>近四年 PnL 日差分 · 至少 30 个共同交易日 · 两两 |相关系数| &lt; {p.pyramid.pairLimit}</p>}
   <progress max={p.target} value={p.qualified} style={{width:'100%'}}/>

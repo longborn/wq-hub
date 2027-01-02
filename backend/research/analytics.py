@@ -169,7 +169,7 @@ def _item_priority(item):
     sh = float(item.get('sh') or 0.0)
     ready = 1.0 if item.get('ready') else 0.0
     # Weight per selected alpha: primary = 1000 (maximize count first!), secondary = mult/grade/sharpe
-    return 1000.0 + mult * 25.0 + grade * 4.0 + min(max(sh, -5.0), 10.0) * 1.5 + ready * 2.0
+    return 1000.0 + mult * 25.0 + grade * 4.0 + min(max(sh, -5.0), 10.0) * 1.5 + ready * 2.0 - item.get('operatorPenalty', 0)
 
 
 def solve_mis(items, pairs, external=None, threshold=0.7):

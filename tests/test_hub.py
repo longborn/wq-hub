@@ -1415,20 +1415,38 @@ class HubTest(unittest.TestCase):
         self.assertEqual(items['PYV02']['pyramids'][0]['abbr'],'SI')
         self.assertFalse(items['PYV02']['pyramids'][0]['lit'])
 
-    def test_platform_operator_count_and_sorting(self):
-        # Verify BRAIN platform standard operatorCount rules
-        self.assertEqual(s.count_operators('quantile(group_rank(ts_rank(ts_backfill(x, 120), 504), country))'),4)
+    def test_genius_gate_and_priority(self):
+        from backend.tasks import task_acceptance as ta
+        from backend.research import analytics
+        from backend.platform.verification import cfg
+        row=dict(id='TEST0',submitted=None,stage='ACTIVE',flag=None,route='RA',
+                 code='a(b(c(d(e(f(g(h(i(x)))))))))')
+        result={}
+        self.assertEqual(ta.match(None,row,dict(route='RA'),result),'Genius 算子超限')
+        self.assertEqual(result['ops'],9)
+        simple=dict(id='AAA',sh=2,operatorPenalty=0)
+        complex_row=dict(id='BBB',sh=2.1,**s.complexity('a(b(c(d(e(f(x))))))',cfg['execution']))
+        self.assertEqual(complex_row['operatorPenalty'],15)
+        self.assertEqual(analytics.solve_mis([complex_row,simple],[('AAA','BBB',.9,90)])['selected'],['AAA'])
+
+    def test_genius_operator_count_and_sorting(self):
+        # Display, sorting and filtering use the same Genius distinct count.
+        self.assertEqual(s.count_operators('rank(rank(group_backfill(x,g,10)))+add(x,y)'),2)
+        self.assertEqual(s.complexity('rank(abs(log(sign(reverse(x)))))',s.policy()['execution'])['operatorPenalty'],5)
+        self.assertEqual(s.count_operators('quantile(group_rank(ts_rank(ts_backfill(x, 120), 504), country))'),3)
         self.assertEqual(s.count_operators('-1*rank(ts_mean(ts_rank(x,126),3))'),4)
         self.assertEqual(s.count_operators('-group_rank(ts_decay_linear(x, 5), country)'),3)
-        self.assertEqual(s.count_operators('3 * group_rank(a, sector) + 2 * group_rank(b, sector)'),5)
+        self.assertEqual(s.count_operators('3 * group_rank(a, sector) + 2 * group_rank(b, sector)'),3)
         self.assertEqual(s.count_operators('trade_when(ts_corr(close, volume, 5) < 0, rank(x), -1)'),4)
         with s.connect() as c:
             s.ingest(c,{'id':'OP001','route':'RA','expression':'-1*rank(ts_mean(x,5))','settings':{'region':'USA','delay':1},'is':{'sharpe':1.9,'fitness':1.1}},'test')
             s.ingest(c,{'id':'OP002','route':'RA','expression':'group_rank(ts_mean(ts_rank(ts_backfill(x,20),10),5),sector) + rank(y)','settings':{'region':'USA','delay':1},'is':{'sharpe':2.0,'fitness':1.2}},'test')
-            c.execute("update alpha set stage='ACTIVE',turn=.2,gate_pass=1 where id in ('OP001','OP002')")
+            c.execute("update alpha set stage='ACTIVE',turn=.2,gate_pass=1,ops_count=9,asset=? where id in ('OP001','OP002')",
+                      (s.js(dict(regular=dict(operatorCount=9))),))
+            s.put(c,'opsCountVer','platform_v1')
             self.screen_fixture(c)
         asc=self.client.get('/api/alphas',params={'tab':'研究池','group':'RA','sort':'ops','order':'asc'}).json()['items']
-        self.assertEqual([(x['id'],x['ops']) for x in asc],[('OP001',3),('OP002',6)])
+        self.assertEqual([(x['id'],x['ops']) for x in asc],[('OP001',3),('OP002',5)])
         desc=self.client.get('/api/alphas',params={'tab':'研究池','group':'RA','sort':'ops','order':'desc'}).json()['items']
         self.assertEqual([x['id'] for x in desc],['OP002','OP001'])
         filt=self.client.get('/api/alphas',params={'tab':'研究池','group':'RA','max_ops':'4'}).json()['items']

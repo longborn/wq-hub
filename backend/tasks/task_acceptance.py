@@ -96,6 +96,10 @@ def match(c,a,r,item):
     if a['submitted']:return '已提交'
     if a['stage'] in ('RETIRED','PARKED','SUBMITTED') or a['flag'] in ('暂搁','待优化','待复查'):return '已淘汰、停放或待复查'
     if a['route']!=r['route']:return '路线不符'
+    if a['route'] in ('RA','PPA'):
+        item.update(store.complexity(a['code'], verify.cfg['execution']))
+        if item['operatorBlocked']:
+            return 'Genius 算子待核' if item['ops'] is None else 'Genius 算子超限'
     if a['route']=='RA':
         failures=verify.research_status.metric_failures(a,verify.cfg)
         if failures:return 'RA 粗筛：'+'、'.join(failures)
@@ -266,11 +270,13 @@ def evaluate(c,i,include=False):
     goal=r['goal']
     tower=pyramid(c,r) if goal=='pyramid' else None
     until=r.get('dispatch_until')
+    priorities={x['id']:x.get('operatorPenalty',0) for x in details}
     if tower:
         threshold=.5 if r['route']=='PPA' else .7
-        if tower:tower['pairLimit']=threshold
+        tower['pairLimit']=threshold
         ids=independent(c,[x for x in details if x['reason']=='达标'],threshold,anchors)
         tally=Counter(x['reason'] for x in details)
+    ids.sort(key=priorities.get)
     count=len(ids)+(len(submitted) if until else 0)
     target=r['target']
     budget=r.get('budget')
@@ -303,6 +309,12 @@ def evaluate(c,i,include=False):
                  stop=expired or state!='ACTIVE',dispatch_until=until,expired=expired,met=met,ids=ids,submitted=submitted,reasons=dict(tally),
                  shortfall=max(0,target-count),accepted=sorted(accepted),
                  pyramid=tower,fields=len(fields),operators=len(ops),inventory_ok=inventory_ok)
+    if r['route'] in ('RA','PPA'):
+        execution=verify.cfg['execution']
+        summary['operatorPolicy']=dict(method='Genius · 每条去重，排除 ts_backfill 和 group_backfill',
+            limit=execution['max_distinct_operators'], penalties=execution['signal_hygiene']['ra_operator_penalty'],
+            penalized=sum(bool(priorities.get(k)) for k in ids),
+            blocked=sum(bool(x.get('operatorBlocked')) for x in details))
     if until:
         summary['validated']=time.time()
         summary['feedback']=feedback.summary(c,i,len(details))

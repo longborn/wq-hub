@@ -22,28 +22,18 @@ if not key.exists():key.write_text(secrets.token_urlsafe(32))
 agentkey=key.read_text()
 busy=threading.Lock()
 
-OPS_COUNT_VER='platform_v1'
+OPS_COUNT_VER='genius_distinct_v2'
 
 def _backfill_ops_count(c,limit=200000):
     need_full=get(c,'opsCountVer')!=OPS_COUNT_VER
     if need_full:
-        rows=c.execute("select id,code,asset from alpha where code is not null and coalesce(route,'') not like 'SA%'").fetchall()
+        rows=c.execute("select id,code from alpha where code is not null and coalesce(route,'') not like 'SA%'").fetchall()
     else:
-        rows=c.execute("select id,code,asset from alpha where ops_count is null and code is not null and coalesce(route,'') not like 'SA%' limit ?",(limit,)).fetchall()
+        rows=c.execute("select id,code from alpha where ops_count is null and code is not null and coalesce(route,'') not like 'SA%' limit ?",(limit,)).fetchall()
     if not rows:
         if need_full:put(c,'opsCountVer',OPS_COUNT_VER)
         return 0
-    updates=[]
-    for rid,code,asset_raw in rows:
-        ops=None
-        if asset_raw:
-            try:
-                reg=(json.loads(asset_raw).get('regular') or {})
-                if isinstance(reg,dict) and isinstance(reg.get('operatorCount'),int):
-                    ops=reg['operatorCount']
-            except Exception:pass
-        if ops is None:ops=count_operators(code)
-        updates.append((ops,rid))
+    updates=[(count_operators(code),rid) for rid,code in rows]
     c.executemany("update alpha set ops_count=? where id=?",updates)
     if need_full:put(c,'opsCountVer',OPS_COUNT_VER)
     return len(updates)
@@ -67,7 +57,13 @@ def sync(live=False):
         from backend.storage import ba_catalog
         step('字段目录',ba_catalog.sync)
         from backend.research import screening
-        step('粗筛',lambda:screening.rebuild(fetch=True,full=False))
+        def refresh_screen():
+            with connect() as c:
+                full=get(c,'screenOpsVer')!=OPS_COUNT_VER
+            screening.rebuild(fetch=not full,full=full)
+            if full:
+                with connect() as c:put(c,'screenOpsVer',OPS_COUNT_VER)
+        step('粗筛',refresh_screen)
         def verify_local(attempt):
             with connect() as c:
                 if attempt:c.execute('begin immediate')
@@ -225,15 +221,10 @@ def view(c,a,pyr_ctx=None,coarse=None):
     asset=json.loads(a.pop('asset',None) or '{}')
     a['assetStatus']=asset.get('status')
     a['vf']=decision.get('report',{}).get('vf_tier') or m.get('vf_tier') or metrics.get('vf_tier')
-    reg_ops=(asset.get('regular') or {}).get('operatorCount') if isinstance(asset.get('regular'),dict) else None
     if a['route'].startswith('SA'):
         a['ops']=None
-    elif isinstance(reg_ops,int):
-        a['ops']=reg_ops
-    elif a.get('code'):
-        a['ops']=count_operators(a['code'])
     else:
-        a['ops']=a.get('ops_count')
+        a.update(complexity(a.get('code'),cfg['execution']))
     a['settings']=json.loads(a['settings'] or '{}')
     a['mult_info']=json.loads(a['mult_info']) if isinstance(a.get('mult_info'),str) and a['mult_info'] else a.get('mult_info')
     if a['route'].startswith('SA'):
@@ -354,7 +345,7 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
                 and json_extract(a.meta,'$.pyramid') not in (select value from json_each(?)))
         )""")
         base_args+=[js(lit),js(lit)]
-    if max_ops or sort=='ops':
+    if max_ops or sort in ('ops','推荐'):
         if get(c,'opsCountVer')!=OPS_COUNT_VER or c.execute("select 1 from alpha where ops_count is null and code is not null and coalesce(route,'') not like 'SA%' limit 1").fetchone():
             _backfill_ops_count(c)
     if max_ops:
@@ -435,7 +426,13 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
         null_guard='' if no_null else f"nullif({expr},'') is null asc,"
         order_sql=f"{null_guard}{expr} {direction},a.sh desc,a.id"
     elif sort=='推荐':
-        order_sql=f"case {grade_sql} when 'S' then 1 when 'A' then 2 when 'B' then 3 when 'C' then 4 else 5 end,a.sh is null,a.sh desc,a.id"
+        execution=cfg['execution']
+        def adjusted(sh,ops,route):
+            if str(route).startswith('SA') or sh is None:return sh
+            if ops is None or ops>execution['max_distinct_operators']:return None
+            return sh-operator_penalty(ops,execution)/100
+        c.create_function('genius_adjusted',3,adjusted)
+        order_sql=f"case {grade_sql} when 'S' then 1 when 'A' then 2 when 'B' then 3 when 'C' then 4 else 5 end,a.sh is null,genius_adjusted(a.sh,a.ops_count,a.route) desc,a.id"
     else:
         order_sql="a.sh is null,a.sh desc,a.id"
     if not route:count=counts[group] if group in counts else ra_cnt+sa_cnt

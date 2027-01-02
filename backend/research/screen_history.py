@@ -89,6 +89,12 @@ def group_key(row, contexts, excluded=None):
 
 
 def representatives(c, rows, reasons=None, keys=None):
+    execution=store.policy()['execution']
+    def priority(row):
+        penalty=0
+        if row['route'] in ('RA','PPA'):
+            penalty=store.complexity(row.get('code'),execution)['operatorPenalty']
+        return (-row['sh']+penalty/100,-row['fit'],row['id'])
     groups,excluded=defaultdict(list),Counter()
     contexts=group_contexts(c)
     blocked={r[0] for r in c.execute('select group_key from retired_groups')}
@@ -116,13 +122,13 @@ def representatives(c, rows, reasons=None, keys=None):
             leaders.append(dict(row,mechanism=key[-1],peers=1,defer_pairs=True))
         else:groups[key].append(row)
     for key,members in groups.items():
-        top=min(members,key=lambda x:(-x['sh'],-x['fit'],x['id']))
+        top=min(members,key=priority)
         if keys is not None:
             keys[top['id']]=store.js(key)
             for member in members:
                 if member!=top:reasons[member['id']]='same_group'
         leaders.append(dict(top,mechanism=key[-1],peers=len(members)))
-    return sorted(leaders,key=lambda x:(-x['sh'],-x['fit'],x['id'])),dict(excluded)
+    return sorted(leaders,key=priority),dict(excluded)
 
 
 def evidence(c, aid, kind):

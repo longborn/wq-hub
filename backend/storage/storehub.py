@@ -18,6 +18,7 @@ if not re.fullmatch(r"[A-Za-z0-9_-]{3,80}",ACCOUNT):
 DB = DATA / (ACCOUNT+".sqlite")
 sys.path.insert(0,str(SOURCE/"tools"))
 from lib.common import policy
+from lib.simulation_guard import genius_ops, operator_calls, operator_penalty
 from lib.coverage import build_quarter_inventory
 from lib.gates import extract_checks, correlation_max, number
 from lib.api import Client
@@ -216,40 +217,18 @@ def stash(raw):
         temp.replace(p)
     return h
 
-_OP_TOKEN=re.compile(
-    r"(?P<comment>/\*[\s\S]*?\*/|//[^\n]*|#[^\n]*)"
-    r"|(?P<string>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
-    r"|(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)"
-    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
-    r"|(?P<op>\*\*|<=|>=|==|!=|&&|\|\||[+\-*/^<>!?~])"
-    r"|(?P<punct>[()\[\]{},;:=.])"
-    r"|(?P<space>\s+)"
-)
+def count_operators(code):
+    try:
+        return len(genius_ops(code))
+    except ValueError:
+        return None
 
-def count_operators(code, exclude_backfill=False):
-    """Count operators using WorldQuant BRAIN platform standard (regular.operatorCount):
-    every function call occurrence + every arithmetic/comparison/logical/unary operator,
-    excluding comments, strings, and unary +/- signs on numeric literals (e.g. -1).
-    """
-    if not code or not isinstance(code,str): return None
-    tokens=[]
-    for m in _OP_TOKEN.finditer(code):
-        k,v=m.lastgroup,m.group()
-        if k not in ('space','comment'):
-            tokens.append((k,v))
-    if not tokens: return 0
-    total=0
-    for i,(k,v) in enumerate(tokens):
-        if k=='name' and i+1<len(tokens) and tokens[i+1][1]=='(':
-            if not (exclude_backfill and v in ('ts_backfill','group_backfill')):
-                total+=1
-        elif k=='op':
-            prev=tokens[i-1] if i>0 else None
-            unary=prev is None or prev[0]=='op' or prev[1] in ('(',',',';','=','?',':')
-            if v in ('-','+') and unary and i+1<len(tokens) and tokens[i+1][0]=='number':
-                continue
-            total+=1
-    return total
+
+def complexity(code, execution):
+    n = count_operators(code)
+    return dict(ops=n, operatorPenalty=operator_penalty(n, execution),
+                operatorBlocked=n is None or n > execution['max_distinct_operators'])
+
 
 def fingerprint(code,s): return sha(js([code.strip(),s]).encode()) if code and s else None
 def valid(x): return isinstance(x,str) and re.fullmatch('[A-Za-z0-9_-]{3,80}',x)
@@ -272,8 +251,7 @@ def ingest(c,x,src,h='',asset=False,batch_route=None):
         from lib.superalpha import sa_route
         route=sa_route(x) or (route if route in ('SA_OWN','SA_NOT_OWN') else 'SA')
     created=x.get('dateCreated') or x.get('created_at') or x.get('created')
-    official_ops=reg.get('operatorCount') if reg and isinstance(reg.get('operatorCount'),int) else None
-    ops_n=None if str(route).startswith('SA') or x.get('type')=='SUPER' else (official_ops if official_ops is not None else count_operators(code))
+    ops_n=None if str(route).startswith('SA') or x.get('type')=='SUPER' else count_operators(code)
     vals=(aid,route,s.get('region') or x.get('region'),code,js(s),fingerprint(code,s),m.get('sharpe'),m.get('fitness'),m.get('turnover'),m.get('drawdown'),m.get('returns'),created,x.get('dateSubmitted'),js(tags),int('POWER_POOL_ELIGIBLE' in cl or 'PowerPoolSelected' in tags),int(atom),js(x) if asset else None,ops_n)
     c.execute("""insert into alpha(id,route,region,code,settings,fp,sh,fit,turn,dd,ret,created,submitted,tags,eligible,atom,asset,ops_count)
     values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) on conflict(id) do update set
@@ -283,7 +261,7 @@ def ingest(c,x,src,h='',asset=False,batch_route=None):
     sh=coalesce(sh,excluded.sh),fit=coalesce(fit,excluded.fit),turn=coalesce(turn,excluded.turn),dd=coalesce(dd,excluded.dd),ret=coalesce(ret,excluded.ret),
     eligible=max(coalesce(eligible,0),excluded.eligible),atom=max(coalesce(atom,0),excluded.atom),
     submitted=coalesce(excluded.submitted,submitted),asset=coalesce(excluded.asset,asset),
-    ops_count=coalesce(excluded.ops_count,ops_count),
+    ops_count=case when excluded.code is not null then excluded.ops_count else ops_count end,
     tags=case when asset is null or excluded.asset is not null then excluded.tags else tags end""",vals)
     c.execute('insert or replace into origins values(?,?,?)',(aid,src,h))
     # Raw imports and agent reports may carry correlation results without a

@@ -1,7 +1,6 @@
 from backend.platform.account_sync import *
 from collections import Counter
 from lib.coverage import _quarter_bounds
-from lib.simulation_guard import distinct_operators
 
 def features(code):
     if not code:return set(),set()

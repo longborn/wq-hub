@@ -842,7 +842,7 @@ def export(b:dict):
             latest=c.execute("select body from evidence where id=? and kind='details' and state='COMPLETE'",(i,)).fetchone()
             metric=(json.loads(latest[0])['body'] if latest else asset).get('is') or {}
             pct=lambda n:round(n*100,4) if n is not None else None
-            values=[i,v['grade'],v['pyramid'],v['route'],v['sc'],v['ppc'],v['pc'],a['sh'],pct(a['turn']),a['fit'],pct(a['ret']),pct(a['dd']),m.get('margin_bp',metric.get('margin')*10000 if metric.get('margin')!=None else None),m.get('long_count',metric.get('longCount')),m.get('short_count',metric.get('shortCount')),v['ops'] if v['ops'] is not None else m.get('operator_count'),v['settings'].get('neutralization'),'https://platform.worldquantbrain.com/alpha/'+i]
+            values=[i,v['grade'],v['pyramid'],v['route'],v['sc'],v['ppc'],v['pc'],a['sh'],pct(a['turn']),a['fit'],pct(a['ret']),pct(a['dd']),m.get('margin_bp',metric.get('margin')*10000 if metric.get('margin')!=None else None),m.get('long_count',metric.get('longCount')),m.get('short_count',metric.get('shortCount')),v['ops'],v['settings'].get('neutralization'),'https://platform.worldquantbrain.com/alpha/'+i]
             rows.append(['-' if x is None else "'"+x if isinstance(x,str) and x.startswith(('=','+','-','@')) else x for x in values])
     f=io.BytesIO()
     if b['format']=='xlsx':

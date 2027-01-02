@@ -42,9 +42,15 @@ def summary(c,tid,reported):
     # A migrated task can keep one buffer in flight during its first review.
     due_at=start+INTERVAL
     limit=max(due_at,previous.get('baseline',0))+BUFFER
+    execution=s.policy()['execution']
+    def credit(n):
+        if n is None or n>execution['max_distinct_operators']:
+            return 0
+        return 100-s.operator_penalty(n,execution)
+    c.create_function('genius_credit',1,credit)
     rows=c.execute("""select family,count(*),max(sh),max(fit),sum(hit),sum(near),min(sh),
-        sum(case when pc>=.7 then 1 else 0 end)
-        from (select coalesce(f.family,'待关联') family,a.sh,a.fit,o.pc,
+        sum(case when pc>=.7 then 1 else 0 end),sum(hit*genius_credit(ops_count))
+        from (select coalesce(f.family,'待关联') family,a.sh,a.fit,o.pc,a.ops_count,
           (a.sh>=? and a.fit>=1) hit,(a.sh>=1.25 and a.fit>=.75) near
           from task_result tr join alpha a using(id)
           left join task_family f on f.task_id=tr.task_id and f.id=tr.id
@@ -52,7 +58,7 @@ def summary(c,tid,reported):
           where tr.task_id=? order by tr.rowid desc limit ?)
         group by family""",(s.policy()['project_gates']['RA']['sharpe_min'],tid,min(max(new,INTERVAL),1000) if previous.get("reported") else reported))
     groups=[]
-    for family,n,sh,fit,hits,near,low,pc in rows:
+    for family,n,sh,fit,hits,near,low,pc,points in rows:
         if sh is None or fit is None:action='补指标'
         elif hits:action='核查历史及PC，验证邻域'
         elif near:action='小步扩窗并验证稳定性'
@@ -60,8 +66,8 @@ def summary(c,tid,reported):
         elif n>=20 and sh<1:action='暂停原模板，换机制'
         else:action='补探或换字段'
         groups.append(dict(family=family,n=n,peak=sh,fitnessMax=fit,hits=hits or 0,
-                           near=near or 0,pcFail=pc,action=action))
-    groups.sort(key=lambda x:(-x['hits'],-x['near'],-x['n'],x['family']))
+                           adjustedHits=(points or 0)/100,near=near or 0,pcFail=pc,action=action))
+    groups.sort(key=lambda x:(-x['adjustedHits'],-x['hits'],-x['near'],-x['n'],x['family']))
     return dict(reported=reported,new=new,due=new>=INTERVAL,interval=INTERVAL,
                 remaining=max(0,limit-reported),blocked=reported>=limit,
                 sample=sum(g['n'] for g in groups),groups=groups[:30],
