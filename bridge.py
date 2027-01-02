@@ -17,9 +17,9 @@ def research_reference(region:str,delay:int,dataset_ids:list[str],methods:list[s
     return call('research-reference',locals())
 
 @hub.tool()
-def alpha_search(q:str='',tab:str='全库筛选',region:str='',route:str='',grade:str='',page:int=0):
-    """通过 ID 或表达式查询；视图可选 全库筛选、候选池、粗筛、待终验、已提交、PPA。"""
-    return call('alphas',q=q,tab=tab,route=route,region=region,grade=grade,page=page)
+def alpha_search(q:str='',tab:str='全库筛选',region:str='',route:str='',grade:str='',page:int=0,ra_band:str='',sort:str='推荐'):
+    """通过 ID 或表达式查询；视图可选 全库筛选、候选池、粗筛、待终验、已提交、PPA。ra_band 可选 pass（达到 RA 验收线）、below（低分保留）、pending（待核），sort=raScore 按总分排序。"""
+    return call('alphas',q=q,tab=tab,route=route,region=region,grade=grade,page=page,ra_band=ra_band,sort=sort)
 
 @hub.tool()
 def alpha_read(alpha_id:str):
@@ -69,7 +69,7 @@ def task_update(id:str,actor:str,rev:int,action:str,body:dict,released:bool=Fals
 
 @hub.tool()
 def task_requirements(task_id:str):
-    """读取任务的固定验收条件和当前负责人。"""
+    """读取任务的固定验收条件和当前负责人。RA 总分须达到 operatorPolicy.minScore，低分保留在候选池，按 qualified 判断进度。"""
     d=task_read(task_id)
     result=dict(owner=d['owner'],state=d['state'],acceptance=d['body'].get('acceptance'),request=d['body'].get('request'))
     if result['acceptance']:

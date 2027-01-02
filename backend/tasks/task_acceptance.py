@@ -3,6 +3,7 @@ import json
 import gzip
 from datetime import datetime, timezone
 from pathlib import Path
+from backend.research import ra_score
 from backend.storage import storehub as store
 import logging
 import math
@@ -95,6 +96,8 @@ def match(c,a,r,item):
     i=a['id']
     if a['route'] in ('RA','PPA'):
         item.update(store.complexity(a['code'], verify.cfg['execution']))
+    if a['route']=='RA' and a['submitted']:
+        item.update(ra_score.for_row(c,a,verify.cfg))
     if a['submitted']:return '已提交'
     if a['stage'] in ('RETIRED','PARKED','SUBMITTED') or a['flag'] in ('暂搁','待优化','待复查'):return '已淘汰、停放或待复查'
     if a['route']!=r['route']:return '路线不符'
@@ -163,6 +166,13 @@ def match(c,a,r,item):
         if (decision.get('verdicts') or {}).get('platform')!='PASS' or report.get('alpha_id',i)!=i or report.get('route')!=a['route'] or (report.get('platform') or {}).get('state')!='PASS':
             return '待官方终验'
     item['passed']=True
+    if a['route']=='RA':
+        item.update(ra_score.for_row(c,a,verify.cfg))
+        if item['raScorePass'] is None:
+            if 'PnL' in item['raScoreReason'] and not c.execute("select 1 from jobs where id=? and kind='pnl'",(i,)).fetchone():
+                verify.enqueue(c,i,pnl=True)
+            return 'RA 评分待核 · '+item['raScoreReason']
+        if not item['raScorePass']:return 'RA 低于验收线 · 保留候选'
     if r.get('dispatch_until'):
         evidence=c.execute("select at,state,body from evidence where id=? and kind='check'",(i,)).fetchone()
         if not evidence or not verify.current_evidence('check',evidence['at'],get(c,'poolChange','')):
@@ -250,6 +260,8 @@ def evaluate(c,i,include=False):
         a=dict(row)
         item=dict(id=a['id'],route=a['route'],region=a['region'],mult=a['mult'],sh=a['sh'])
         reason='已发送提交 · 见提交回执' if a['id'] in dispatched and not a['submitted'] else match(c,a,r,item)
+        if r['route']=='RA' and a['id'] in accepted and 'raScore' not in item:
+            item.update(ra_score.for_row(c,a,verify.cfg))
         if reason=='达标':
             if a['fp'] and a['fp'] in seen:reason='重复表达式与设置'
             else:
@@ -260,7 +272,7 @@ def evaluate(c,i,include=False):
                     fields.update(f)
                     ops.update(o)
         if a['submitted'] and a['submitted']!='UNKNOWN' and (json.loads(a['asset'] or '{}').get('status')=='ACTIVE'):
-            if a['id'] in accepted:submitted.append(a['id'])
+            if a['id'] in accepted and (r['route']!='RA' or item.get('raScorePass')):submitted.append(a['id'])
             if a['route']==r['route'] and a['region']==r.get('region'):anchors.append(a['id'])
         item['reason']=reason
         tally[reason]+=1
@@ -276,8 +288,9 @@ def evaluate(c,i,include=False):
         tower['pairLimit']=threshold
         ids=independent(c,[x for x in details if x['reason']=='达标'],threshold,anchors)
         tally=Counter(x['reason'] for x in details)
-    ids.sort(key=priorities.get)
-    count=len(ids)+(len(submitted) if until else 0)
+    scores={x['id']:x['raScore'] for x in details if x.get('raScore') is not None}
+    ids.sort(key=lambda k:-scores[k] if k in scores else priorities[k])
+    count=len(ids)+(len(submitted) if until or r['route']=='RA' else 0)
     target=r['target']
     budget=r.get('budget')
     met=count>=target
@@ -290,16 +303,16 @@ def evaluate(c,i,include=False):
         met=met and inventory_ok and len(fields)>=r.get('fields',0) and len(ops)>=r.get('operators',0)
     expired=bool(until and datetime.now(timezone.utc)>=datetime.fromisoformat(until))
     if until:
-        accepted.update(ids)
+        if t['state']!='DONE':accepted.update(ids)
         if met:state='DONE'
         elif expired:state='EXPIRED'
     elif not until and state in ('ACTIVE','AWAIT_SUBMIT','BUDGET','HANDOFF'):
         if met:accepted.update(ids)
-        if tower and tower['lit']:state='DONE'
+        if tower and tower['lit'] and (r['route']!='RA' or met):state='DONE'
         elif not tower and len(submitted)>=target:state='DONE'
-        elif met or (not tower and state=='AWAIT_SUBMIT'):state='AWAIT_SUBMIT'
+        elif met or (not tower and state=='AWAIT_SUBMIT' and r['route']!='RA'):state='AWAIT_SUBMIT'
         elif budget is not None and used>=budget:state='BUDGET'
-        elif tower and state=='AWAIT_SUBMIT':state='ACTIVE'
+        elif state=='AWAIT_SUBMIT':state='ACTIVE'
     if state!=t['state']:
         c.execute('update task set state=?,rev=rev+1,updated=? where id=?',(state,now(),i))
         event(c,'Hub 验收',i,dict(state=state,count=count,submitted=submitted,target=target,accepted=sorted(accepted)))
@@ -315,9 +328,17 @@ def evaluate(c,i,include=False):
             limit=execution['max_distinct_operators'], penalties=execution['signal_hygiene']['ra_operator_penalty'],
             penalized=sum(bool(priorities.get(k)) for k in ids),
             blocked=sum(bool(x.get('operatorBlocked')) for x in details))
+    if r['route']=='RA':
+        summary['operatorPolicy'].update(minScore=ra_score.minimum(verify.cfg),
+            below=sum(x.get('raScorePass') is False for x in details),
+            pending=sum('raScoreReason' in x for x in details))
+        history=(json.loads(prev['summary']).get('historicalAccepted') if prev and t['state']=='DONE' else None)
+        summary['historicalAccepted']=history if history is not None else summary['accepted']
+        summary['historicalOverLine']=sum(x.get('raScorePass') is True and x['id'] in summary['historicalAccepted'] for x in details)
+        summary['accepted']=sorted(accepted.intersection(ids+submitted))
     if until:
         summary['validated']=time.time()
-        summary['feedback']=feedback.summary(c,i,len(details))
+        summary['feedback']=feedback.summary(c,i,len(details),details)
         if summary['feedback']['blocked']:summary['stop']=True
     raw=js(summary)
     if not prev or prev['summary']!=raw:

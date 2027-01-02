@@ -14,8 +14,13 @@ from tests.test_release import seed_verified
 
 def seed(c, aid='DEMO01'):
     st.ingest(c,dict(id=aid,route='RA',expression='rank(close)',settings={}), 'test')
-    c.execute("update alpha set stage='ACTIVE',sh=2.3,fit=1.6,region='USA' where id=?", (aid,))
+    c.execute("update alpha set stage='ACTIVE',sh=2.3,fit=1.6,turn=.15,dd=.05,ret=.1,region='USA' where id=?", (aid,))
     seed_verified(c,aid)
+    c.execute("update evidence set val=.3 where id=? and kind='pc'",(aid,))
+    from datetime import date,timedelta
+    records=[[(date(2019,1,1)+timedelta(days=k)).isoformat(),k+k%3] for k in range(1100)]
+    c.execute("insert into evidence values(?, 'pnl',?,'COMPLETE',null,?)",
+              (aid,st.now(),st.js(dict(body=dict(records=records)))))
     vals=dict(platform='PASS',project='PASS',robustness='PASS')
     report=dict(route='RA',ra_grade='A',**{k:dict(state=v,items=[]) for k,v in vals.items()})
     st.put(c,'decision:'+aid,dict(at=st.now(),verdicts=vals,report=report,pc=.25))
@@ -82,21 +87,54 @@ class DailyPlan(unittest.TestCase):
         item=plan['main'][0]
         self.assertEqual(item['mult'],2)
         self.assertEqual(item['multSource'],'calc')
-        self.assertEqual(item['parts'][3],plan['weights'][3]/2)
-        self.assertAlmostEqual(item['score']-base['score'],item['parts'][3])
+        self.assertEqual(item['parts'][3],0)
+        self.assertEqual(item['score'],base['score'])
         with st.connect() as c:st.put(c,'inventory',{'pyramids':{'abc':3}})
         self.assertEqual(item,self.plan()['main'][0])
 
-    def test_official_total_drives_ranking_and_caps(self):
+    def test_ra_score_drives_ranking_and_multiplier_is_context(self):
         with st.connect() as c:
             seed(c,'DEMO02')
+            c.execute("update alpha set sh=2.5 where id='DEMO02'")
             c.execute("update alpha set mult=1 where id='DEMO01'")
             c.execute("update alpha set mult=3.5,mult_info=? where id='DEMO02'",(st.js({'source':'check'}),))
         plan=self.plan()
         self.assertEqual(plan['main'][0]['id'],'DEMO02')
         self.assertEqual(plan['main'][0]['multSource'],'check')
-        self.assertEqual(plan['main'][0]['parts'][3],plan['weights'][3])
+        self.assertAlmostEqual(sum(plan['main'][0]['parts']),plan['main'][0]['score'])
         self.assertEqual(plan['alternatives'][0]['parts'][3],0)
+
+    def test_below_line_is_an_alternative(self):
+        with st.connect() as c:
+            c.execute("update alpha set sh=1.3,fit=1.0")
+            c.execute("update evidence set val=.69 where kind='pc'")
+        plan=self.plan()
+        self.assertFalse(plan['main'])
+        self.assertFalse(plan['alternatives'][0]['raScorePass'])
+
+    def test_is_only_and_multiple_theme_receipts(self):
+        from backend.research import ra_score
+        checks=[dict(name='MATCHES_THEMES',result='PASS',themes=[dict(name='Example')]),
+                dict(name='MATCHES_THEMES',result='WARNING',themes=[dict(name='Other')])]
+        self.assertEqual(ra_score.bonuses({},checks),(True,False))
+        with st.connect() as c:
+            c.execute('update alpha set settings=?',(st.js(dict(endDate='2020-12-31')),))
+            row=c.execute('select * from alpha').fetchone()
+            self.assertIsNone(ra_score.for_row(c,row,st.policy())['raScorePass'])
+
+    def test_ra_score_boundary_before_display_rounding(self):
+        with st.connect() as c:
+            from backend.research import ra_score
+            c.execute("update evidence set val=.2 where kind='pc'")
+            row=dict(c.execute('select * from alpha').fetchone())
+            row.update(sh=1,fit=.9,turn=.2)
+            exact=ra_score.for_row(c,row,st.policy())
+            self.assertEqual(exact['raScore'],65)
+            self.assertTrue(exact['raScorePass'])
+            row['sh']=.9999
+            near=ra_score.for_row(c,row,st.policy())
+            self.assertEqual(round(near['raScore'],2),65)
+            self.assertFalse(near['raScorePass'])
 
     def test_no_research_gate(self):
         with st.connect() as c:
@@ -222,7 +260,7 @@ class DailyPlan(unittest.TestCase):
         strategy.pop('master_reference_ranks')
         self.assertIsNone(card()['population'])
 
-    def test_average_bonus_favors_simpler_alphas(self):
+    def test_coverage_is_context_only_for_ra(self):
         with st.connect() as c:
             st.put(c,'inventory',dict(complete=True,quarter=rec.coverage._quarter_bounds()[0],observed_at=st.get(c,'poolAt'),used_fields=['a','b','c'],used_operators=['x','y','z']))
             st.put(c,'geniusLive',dict(at=st.now(),summary={'leaderboard':dict(operatorAvg=2,fieldAvg=2)}))
@@ -231,12 +269,12 @@ class DailyPlan(unittest.TestCase):
             features.return_value=({'a'},{'x'})
             plan=self.plan()
             self.assertFalse(plan['gaps'])
-            self.assertEqual(plan['main'][0]['parts'][2],round(.2*plan['weights'][2],1))
+            self.assertEqual(plan['main'][0]['parts'][2],0)
             # A different expression has a different fingerprint in the daily plan cache.
             with st.connect() as c:
                 c.execute("update alpha set code='x(a)+y(b)+z(c)',fp='new-expression' where id='DEMO01'")
             features.return_value=({'a','b','c'},{'x','y','z'})
-            self.assertEqual(self.plan()['main'][0]['parts'][2],0)
+            self.assertEqual(self.plan()['main'][0]['score'],plan['main'][0]['score'])
 
     def test_protection_mode(self):
         with st.connect() as c:

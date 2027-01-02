@@ -4,6 +4,7 @@ from backend.research import coverage_hub as coverage
 from backend.platform import account_sync as account
 from backend.research import multiplier as multcalc
 from backend.research import analytics
+from backend.research import ra_score
 from backend.research import recommendations
 from backend.research import research_status
 from backend.tasks import work_queue
@@ -185,6 +186,7 @@ def _extract_pyramids(m,asset,mult_info,pyr_ctx):
 
 def view(c,a,pyr_ctx=None,coarse=None):
     a=dict(a)
+    a.update(ra_score.for_row(c,a,cfg))
     a['source_stage']=a['stage']
     if coarse is None:
         coarse=research_status.coarse_ids(c,cfg,[a['id']],variants=True)
@@ -297,7 +299,7 @@ SORT_META={
 }
 CREATED_WINDOWS={'24h':'-1 day','3d':'-3 days','7d':'-7 days','30d':'-30 days','90d':'-90 days'}
 
-def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',page=0,size=40,group='',order='',created='',gate='',status='',tag='',sub_days='',unlit='',max_ops='',max_pc='',max_sc='',min_sh='',variants=''):
+def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',page=0,size=40,group='',order='',created='',gate='',status='',tag='',sub_days='',unlit='',max_ops='',max_pc='',max_sc='',min_sh='',variants='',ra_band=''):
     base_where=[{'全库筛选':'1','研究池':'1','候选台账':'1','已提交':'a.submitted is not null','PPA':'a.submitted is not null and a.eligible=1','已选':'a.submitted is not null and a.tags like \'%PowerPoolSelected%\'','退役带标签':"a.submitted is not null and a.tags like '%PowerPoolSelected%' and coalesce(json_extract(a.asset,'$.status'),'')!='ACTIVE'",'已停放':"a.stage='PARKED'",'收藏':'p.star=1','待优化':"p.flag='待优化'",'已淘汰':"a.stage='RETIRED'",'待复查':"(a.stage='STALE_POOL' or p.flag='待复查') and a.submitted is null",'暂搁':"p.flag='暂搁'",'未选 PPA':"a.submitted is not null and a.eligible=1 and a.tags not like '%PowerPoolSelected%'",'全部回测':'1','达标回测':'1','篮子':'a.id in (select id from basket)'}.get(tab,'0')]
     base_args=[]
     pool=tab in ('候选池','提交候选','可提交')
@@ -407,6 +409,15 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
     elif tab in ('已停放','已淘汰','废弃区'):
         source='alpha'
         base_where.append('a.submitted is null')
+    if ra_band or sort in ('推荐','raScore'):
+        scores=ra_score.index(c,cfg,passed if pool or tab=='待复查' else None) if group!='SA' else {}
+        c.create_function('ra_points',1,scores.get)
+        if ra_band in ('pass','below','pending'):
+            base_where.append("a.route='RA'")
+            if ra_band=='pending':base_where.append("ra_points(a.id) is null")
+            else:
+                base_where.append("ra_points(a.id) "+('>=?' if ra_band=='pass' else '<?'))
+                base_args.append(ra_score.minimum(cfg))
     ra_cnt,sa_cnt=c.execute("select coalesce(sum(coalesce(a.route,'') not like 'SA%'),0),coalesce(sum(coalesce(a.route,'') like 'SA%'),0) from "+source+" a"+joins+" where "+' and '.join(base_where),base_args).fetchone()
     counts={'RA':ra_cnt,'SA':sa_cnt}
     where=list(base_where)
@@ -418,6 +429,8 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
         elif route=='SA' and group!='SA':where.append("a.route like 'SA%'")
         else:where.append('a.route=?');args.append(route)
     tail=' where '+' and '.join(where)
+    if sort=='raScore':
+        spec=('ra_points(a.id)','desc',False,False)
     if spec:
         expr,default_dir,_,no_null=spec
         if sort=='ops':expr=ops_expr
@@ -435,7 +448,7 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
             if ops is None or ops>execution['max_distinct_operators']:return None
             return sh-operator_penalty(ops,execution)/100
         c.create_function('genius_adjusted',3,adjusted)
-        order_sql=f"case {grade_sql} when 'S' then 1 when 'A' then 2 when 'B' then 3 when 'C' then 4 else 5 end,a.sh is null,genius_adjusted(a.sh,{ops_expr},a.route) desc,a.id"
+        order_sql=f"case when ra_points(a.id)>={ra_score.minimum(cfg)} then 0 when ra_points(a.id) is null then 1 else 2 end,ra_points(a.id) desc,case {grade_sql} when 'S' then 1 when 'A' then 2 when 'B' then 3 when 'C' then 4 else 5 end,a.sh is null,genius_adjusted(a.sh,{ops_expr},a.route) desc,a.id"
     else:
         order_sql="a.sh is null,a.sh desc,a.id"
     if not route:count=counts[group] if group in counts else ra_cnt+sa_cnt
@@ -458,8 +471,8 @@ def listing(c,tab='候选池',q='',grade='',route='',region='',sort='推荐',pag
     return dict(total=count,counts=counts,items=items)
 
 @app.get('/api/alphas')
-def alphas(tab:str='候选池',q:str='',grade:str='',route:str='',region:str='',sort:str='推荐',page:int=0,group:str='',order:str='',created:str='',gate:str='',status:str='',tag:str='',sub_days:str='',unlit:str='',max_ops:str='',max_pc:str='',max_sc:str='',min_sh:str='',variants:str=''):
-    with connect() as c:return listing(c,tab,q,grade,route,region,sort,page,group=group,order=order,created=created,gate=gate,status=status,tag=tag,sub_days=sub_days,unlit=unlit,max_ops=max_ops,max_pc=max_pc,max_sc=max_sc,min_sh=min_sh,variants=variants)
+def alphas(tab:str='候选池',q:str='',grade:str='',route:str='',region:str='',sort:str='推荐',page:int=0,group:str='',order:str='',created:str='',gate:str='',status:str='',tag:str='',sub_days:str='',unlit:str='',max_ops:str='',max_pc:str='',max_sc:str='',min_sh:str='',variants:str='',ra_band:str=''):
+    with connect() as c:return listing(c,tab,q,grade,route,region,sort,page,group=group,order=order,created=created,gate=gate,status=status,tag=tag,sub_days=sub_days,unlit=unlit,max_ops=max_ops,max_pc=max_pc,max_sc=max_sc,min_sh=min_sh,variants=variants,ra_band=ra_band)
 
 def series(c,i):
     if not valid(i):raise HTTPException(422,'ID 格式不正确')
@@ -681,4 +694,4 @@ def home():
         if genius_live.get('summary',{}).get('leaderboard'):
             lb=genius_live['summary']['leaderboard']
             board={k:lb.get(k) for k in ['geniusLevel','rank','pyramidCount','alphaCount','combinedPowerPoolAlphaPerformance']}
-        return dict(cooldown=cooldown_until(c,'pc'),refreshInterval=get(c,'refreshInterval',0),savedBackup=get(c,'savedBackup',{}),resources=account.resources(c),cover=coverage.delta(c,[]),board=board,genius=genius_data,pyramidMatrix=pyr_matrix,info=get(c,'info',{}),quota=quota,account=ACCOUNT,stats=stats,todos=todos,basket=basket,trend=trend,themes=themes,themeAt=th.get('updated_at'),priorities=strategy.get('priorities'),ranks=genius_data['reference_ranks'],geniusAt=genius_data.get('at'),inventory=coverage.current_inventory(c),pyramids=base_pyrs,jobs=jobs[:40],pending=pending_jobs,queueSummary=dict(fast=fast_jobs,slow=slow_jobs,unknown=unknown_jobs),tasks=many(c,"select id,title,state,owner,updated,rev,mirror,json_extract(summary,'$.qualified') qualified,json_extract(summary,'$.target') target from task left join task_score on task_score.task_id=task.id order by mirror,updated desc"),hiddenMirrors=len(get(c,'hiddenTasks',[])),sources=many(c,'select * from sources'),events=many(c,'select * from events order by seq desc limit 12'),busy=busy.locked(),**{k:get(c,k) for k in ['localAt','scan','poolAt','autoBudget','syncError','livePool']})
+        return dict(cooldown=cooldown_until(c,'pc'),refreshInterval=get(c,'refreshInterval',0),savedBackup=get(c,'savedBackup',{}),resources=account.resources(c),cover=coverage.delta(c,[]),board=board,genius=genius_data,pyramidMatrix=pyr_matrix,info=get(c,'info',{}),quota=quota,account=ACCOUNT,stats=stats,todos=todos,basket=basket,trend=trend,themes=themes,themeAt=th.get('updated_at'),priorities=strategy.get('priorities'),ranks=genius_data['reference_ranks'],geniusAt=genius_data.get('at'),inventory=coverage.current_inventory(c),pyramids=base_pyrs,jobs=jobs[:40],pending=pending_jobs,queueSummary=dict(fast=fast_jobs,slow=slow_jobs,unknown=unknown_jobs),tasks=many(c,"select id,title,state,owner,updated,rev,mirror,json_extract(summary,'$.qualified') qualified,json_array_length(summary,'$.historicalAccepted') historical,json_extract(summary,'$.target') target from task left join task_score on task_score.task_id=task.id order by mirror,updated desc"),hiddenMirrors=len(get(c,'hiddenTasks',[])),sources=many(c,'select * from sources'),events=many(c,'select * from events order by seq desc limit 12'),busy=busy.locked(),**{k:get(c,k) for k in ['localAt','scan','poolAt','autoBudget','syncError','livePool']})

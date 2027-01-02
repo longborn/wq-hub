@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from backend.platform import account_sync as account
+from backend.research import ra_score
 from backend.research import analytics
 from backend.research import coverage_hub as coverage
 from backend.storage.storehub import complexity
@@ -41,7 +42,7 @@ def cached_plan(returns,yearly):
                 [get(c,k) for k in ('inventory','geniusLive','poolAt','poolChange','syncError',
                                    'recommendSync','recommendSkip:'+day,'limits')]]
         for sql in (
-            """select a.id,a.fp,a.sh,a.fit,a.turn,a.grade,a.mult,a.mult_info,a.stage,a.route,a.region,
+            """select a.id,a.fp,a.sh,a.fit,a.turn,a.dd,a.ret,a.grade,a.mult,a.mult_info,a.stage,a.route,a.region,
                p.flag,d.v,b.v from alpha a left join personal p using(id)
                left join kv d on d.k='decision:'||a.id left join kv b on b.k='passed:'||a.id
                where a.id in (select value from json_each(?)) order by a.id""",
@@ -258,7 +259,7 @@ def score(c, row, rd, decision, info, metrics, yearly):
         if remaining is not None and remaining < info['days']:
             parts[0] = max(0,parts[0]-4)
             warnings.append('非自有季度额度稀缺，保留 4 分机会成本')
-    if not sa:
+    if route=='PPA':
         profile = complexity(row['code'],verify.cfg['execution'])
         penalty = profile['operatorPenalty']
         if penalty:
@@ -274,6 +275,8 @@ def score(c, row, rd, decision, info, metrics, yearly):
 def marginal(item, used, weight):
     fs, ops = item['fields']-used[0], item['ops']-used[1]
     parts = item['parts'].copy()
+    if item.get('raScore') is not None:
+        return dict(item, score=item['raScore'], newFields=len(fs), newOps=len(ops))
     if not item['sa']:
         parts[2] = round(weight*(.5*unit(len(fs)/3)+.3*unit(len(ops)/2)+.1*item['simpler']),1)
     return dict(item, parts=parts, score=round(sum(parts),1), newFields=len(fs), newOps=len(ops))
@@ -364,6 +367,7 @@ def build(c, returns, yearly, pools=None):
         if not valid(aid):continue
         d = get(c,'decision:'+aid,{}) or verify.prior_pass(c,r)
         basic = dict(id=aid, route=r['route'],region=r['region'],sh=r['sh'],fit=r['fit'],grade=d.get('grade') or r['grade'],verdicts=d.get('verdicts',{}))
+        basic.update(ra_score.for_row(c,r,verify.cfg))
         if aid in pending and aid not in basket_ids:
             groups['review'].append(dict(basic,reason='BRAIN 提交状态待核，请刷新账户'))
             continue
@@ -396,7 +400,15 @@ def build(c, returns, yearly, pools=None):
         if r['route'] in ('RA','PPA') and complexity(r['code'],verify.cfg['execution'])['operatorBlocked']:
             groups['blocked'].append(dict(basic,reason='Genius 算子种类超限或待核'))
             continue
+        if r['route']=='RA' and basic['raScore'] is None:
+            groups['review'].append(dict(basic,reason='RA 评分待核 · '+basic['raScoreReason']))
+            continue
         x = score(c,r,rd,d,info,metrics,yearly)
+        if r['route']=='RA':
+            x.update({k:v for k,v in basic.items() if k.startswith('ra') or k=='operatorPenalty'})
+            p=x['raScoreParts']
+            x['corr']=x['raPC']
+            x['parts']=[p['sharpe']+p['fitness']+p['stability']+p['risk']-x['operatorPenalty'],p['pc'],0,p['bonus']]
         ready.append(dict(x,cost=cost))
     for item in ready+basket:
         row=c.execute('select family from task_family where id=? order by task_id limit 1',(item['id'],)).fetchone()
@@ -404,12 +416,15 @@ def build(c, returns, yearly, pools=None):
     # All reserved coverage must be known before the shortlist is truncated.
     ready = sorted((marginal(x,used,info['weights'][2]) for x in ready),key=rank)
     # Bound the PnL matrix while preserving a shortlist for both daily limits.
+    low = [dict(x,reason='低于 RA 验收线，保留人工审核') for x in ready if x.get('raScorePass') is False]
+    ready = [x for x in ready if x.get('raScorePass',True)]
     shortlist = [x for sa in (False,True) for x in [y for y in ready if y['sa']==sa][:50]]
     seq = {x['id']:returns(c,x['id']) for x in basket+shortlist} if len(basket+shortlist)>1 else {}
     pairs = {frozenset((a,b)):abs(v) for a,b,v,_ in analytics.vectorized_corrs(seq,seq,same_ids=True)} if seq else {}
     main, alt = allocate(shortlist,info['quotas'],used,info['weights'][2],pairs,basket)
+    alt.extend(low)
     for x in main+alt:
         for key in ('ops','fields','simpler','fp','cost'):x.pop(key)
     groups.update(main=main,alternatives=sorted(alt,key=rank))
-    return dict(info, pause=pause, basket=len(basket), screened=len(ready),
+    return dict(info, pause=pause, basket=len(basket), screened=len(ready)+len(low),
                 counts={k:len(v) for k,v in groups.items()}, **{k:v[:50] for k,v in groups.items()})

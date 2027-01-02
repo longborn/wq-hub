@@ -368,6 +368,9 @@ class HubTest(unittest.TestCase):
             s.put(c,'passed:EARLY1',dict(route='RA',at=s.now(),fp='different'))
             self.assertEqual(ids(),[])
             s.put(c,'passed:EARLY1',dict(route='RA',at=s.now(),fp=a.single(c,'EARLY1')['fp']))
+            self.assertEqual(ids(),[])  # PC and a platform pass still need IS history.
+            self.recordsets(c,'EARLY1')
+            c.execute("update pc_outcome set pc=.3 where id='EARLY1'")
             self.assertEqual(ids(),['EARLY1'])
             c.execute("update screen_current set reason='same_group' where id='EARLY1'")
             self.assertEqual(ids(),[])
@@ -404,7 +407,13 @@ class HubTest(unittest.TestCase):
                 c.execute("insert or replace into evidence values('TASK01','pc',?,'COMPLETE',?,?)",(at,pc,s.js(env)))
                 v.route_pc(c,'TASK01')
                 if pc>=.6:self.assertFalse(task_acceptance.evaluate(c,i)['met'])
-            self.assertTrue(a.listing(c,'候选池')['items'][0]['ready'])
+            c.execute("update alpha set dd=.2,turn=.39,ret=.01,sh=1.6,fit=1 where id='TASK01'")
+            low=task_acceptance.evaluate(c,i,True)
+            self.assertEqual(low['qualified'],0)
+            self.assertIn('RA 低于验收线 · 保留候选',low['reasons'])
+            self.assertTrue(a.listing(c,'候选池',ra_band='below')['items'][0]['ready'])
+            c.execute("update alpha set dd=.05,turn=.2,ret=.1,sh=2,fit=1.4 where id='TASK01'")
+            self.assertTrue(a.listing(c,'候选池',ra_band='pass',sort='raScore')['items'][0]['ready'])
             self.assertFalse(c.execute("select 1 from jobs where kind='check'").fetchone())
         p=self.client.post(url,json=dict(slot,batch='batch02')).json()
         self.assertEqual((p['state'],p['allowed'],p['ids']),('AWAIT_SUBMIT',False,['TASK01']),p)
@@ -428,7 +437,8 @@ class HubTest(unittest.TestCase):
                 s.ingest(c,dict(self.raw('SUB'+str(j)),status='ACTIVE',dateSubmitted=s.now(),
                     pyramids=[dict(name='USA/D1/ANALYST')]),'submitted',asset=True)
         result=self.client.get('/api/task/'+i+'/acceptance').json()
-        self.assertEqual(result['state'],'DONE',result)
+        self.assertTrue(result['pyramid']['lit'])
+        self.assertEqual((result['qualified'],result['state']),(0,'BUDGET'))
 
     def test_description_manual_write(self):
         from backend.platform import operator_ui as op
@@ -1426,13 +1436,13 @@ class HubTest(unittest.TestCase):
         self.assertEqual(result['ops'],9)
         simple=dict(id='AAA',sh=2,operatorPenalty=0)
         complex_row=dict(id='BBB',sh=2.1,**s.complexity('a(b(c(d(e(f(x))))))',cfg['execution']))
-        self.assertEqual(complex_row['operatorPenalty'],15)
+        self.assertEqual(complex_row['operatorPenalty'],13)
         self.assertEqual(analytics.solve_mis([complex_row,simple],[('AAA','BBB',.9,90)])['selected'],['AAA'])
 
     def test_genius_operator_count_and_sorting(self):
         # Display, sorting and filtering use the same Genius distinct count.
         self.assertEqual(s.count_operators('rank(rank(group_backfill(x,g,10)))+add(x,y)'),2)
-        self.assertEqual(s.complexity('rank(abs(log(sign(reverse(x)))))',s.policy()['execution'])['operatorPenalty'],5)
+        self.assertEqual(s.complexity('rank(abs(log(sign(reverse(x)))))',s.policy()['execution'])['operatorPenalty'],3)
         self.assertEqual(s.count_operators('quantile(group_rank(ts_rank(ts_backfill(x, 120), 504), country))'),3)
         self.assertEqual(s.count_operators('-1*rank(ts_mean(ts_rank(x,126),3))'),4)
         self.assertEqual(s.count_operators('-group_rank(ts_decay_linear(x, 5), country)'),3)

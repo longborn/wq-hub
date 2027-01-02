@@ -35,7 +35,9 @@ def record(c,t,i,batch,family=None):
         c.execute("insert or ignore into task_family values(?,?,?)",(t['id'],i,family[:160]))
 
 
-def summary(c,tid,reported):
+def summary(c,tid,reported,details=()):
+    scores={x['id']:x.get('raScorePass') for x in details}
+    c.create_function('ra_pass',1,scores.get)
     previous=s.get(c,'miningReview:'+tid,{})
     start=previous.get('reported',0)
     new=reported-start
@@ -49,8 +51,8 @@ def summary(c,tid,reported):
         return 100-s.operator_penalty(n,execution)
     c.create_function('genius_credit',1,credit)
     rows=c.execute("""select family,count(*),max(sh),max(fit),sum(hit),sum(near),min(sh),
-        sum(case when pc>=.7 then 1 else 0 end),sum(hit*genius_credit(ops_count))
-        from (select coalesce(f.family,'待关联') family,a.sh,a.fit,o.pc,a.ops_count,
+        sum(case when pc>=.7 then 1 else 0 end),sum(hit*genius_credit(ops_count)),sum(ra_pass(id)),sum(ra_pass(id)=0)
+        from (select coalesce(f.family,'待关联') family,a.id,a.sh,a.fit,o.pc,a.ops_count,
           (a.sh>=? and a.fit>=1) hit,(a.sh>=1.25 and a.fit>=.75) near
           from task_result tr join alpha a using(id)
           left join task_family f on f.task_id=tr.task_id and f.id=tr.id
@@ -58,16 +60,18 @@ def summary(c,tid,reported):
           where tr.task_id=? order by tr.rowid desc limit ?)
         group by family""",(s.policy()['project_gates']['RA']['sharpe_min'],tid,min(max(new,INTERVAL),1000) if previous.get("reported") else reported))
     groups=[]
-    for family,n,sh,fit,hits,near,low,pc,points in rows:
+    for family,n,sh,fit,hits,near,low,pc,points,passed,below in rows:
         if sh is None or fit is None:action='补指标'
+        elif passed:action='过线，优先复核独立性'
+        elif below and below>=hits:action='低分，优先简化或更换机制'
         elif hits:action='核查历史及PC，验证邻域'
         elif near:action='小步扩窗并验证稳定性'
         elif low<=-1.25:action='抽样反向验证'
         elif n>=20 and sh<1:action='暂停原模板，换机制'
         else:action='补探或换字段'
         groups.append(dict(family=family,n=n,peak=sh,fitnessMax=fit,hits=hits or 0,
-                           adjustedHits=(points or 0)/100,near=near or 0,pcFail=pc,action=action))
-    groups.sort(key=lambda x:(-x['adjustedHits'],-x['hits'],-x['near'],-x['n'],x['family']))
+                           scorePass=passed or 0,below=below or 0,adjustedHits=(points or 0)/100,near=near or 0,pcFail=pc,action=action))
+    groups.sort(key=lambda x:(-x['scorePass'],-x['adjustedHits'],-x['hits'],-x['near'],-x['n'],x['family']))
     return dict(reported=reported,new=new,due=new>=INTERVAL,interval=INTERVAL,
                 remaining=max(0,limit-reported),blocked=reported>=limit,
                 sample=sum(g['n'] for g in groups),groups=groups[:30],

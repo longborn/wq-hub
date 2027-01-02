@@ -89,12 +89,18 @@ def group_key(row, contexts, excluded=None):
 
 
 def representatives(c, rows, reasons=None, keys=None):
-    execution=store.policy()['execution']
+    from backend.research import ra_score
+    cfg=store.policy()
+    execution=cfg['execution']
+    scores=ra_score.index(c,cfg,(row['id'] for row in rows if row['route']=='RA'))
     def priority(row):
         penalty=0
         if row['route'] in ('RA','PPA'):
             penalty=store.complexity(row.get('code'),execution)['operatorPenalty']
-        return (-row['sh']+penalty/100,-row['fit'],row['id'])
+        score=scores.get(row['id'])
+        if score is not None:
+            return (0 if score>=ra_score.minimum(cfg) else 2,-score,-row['fit'],row['id'])
+        return (1,-row['sh']+penalty/100,-row['fit'],row['id'])
     groups,excluded=defaultdict(list),Counter()
     contexts=group_contexts(c)
     blocked={r[0] for r in c.execute('select group_key from retired_groups')}

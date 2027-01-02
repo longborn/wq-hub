@@ -169,6 +169,8 @@ def _item_priority(item):
     sh = float(item.get('sh') or 0.0)
     ready = 1.0 if item.get('ready') else 0.0
     # Weight per selected alpha: primary = 1000 (maximize count first!), secondary = mult/grade/sharpe
+    if item.get('raScore') is not None:
+        return 1000.0 + item['raScore']
     return 1000.0 + mult * 25.0 + grade * 4.0 + min(max(sh, -5.0), 10.0) * 1.5 + ready * 2.0 - item.get('operatorPenalty', 0)
 
 

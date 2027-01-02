@@ -1,8 +1,12 @@
 # WQ Hub
 
+## RA 任务评分
+
+研究源的 tools/config/project_policy.json 中设置 project_gates.RA.task_score_min 为 65，execution.signal_hygiene.ra_operator_penalty 的 5 至 8 项依次设为 3、13、20、30，更新后重启服务。评分使用样本内 Sharpe、Fitness、PC、稳定性、风险、主题与金字塔，满分依次为 25、25、20、15、10、5，再减一次算子扣分。至少需要三个各有 180 条记录的样本内年份，证据待补时显示待核。家族双达标是初筛统计，总分过线后还要核验任务要求及独立性。已完成任务分列历史验收数、现行总分过线数与当前达标数。MCP 的 alpha_search 支持按 ra_band=pass、below 或 pending 筛选，sort=raScore 按总分排序。
+
 ## Genius 算子计数
 
-常规 Alpha 按单条表达式的不同算子计数，归并符号别名，排除 ts_backfill、group_backfill。Alpha 中心、筛选、研究推荐、任务反馈与验收共用研究源的规则。默认 5/6/7/8 种分别扣 5/15/25/35 分，超过 8 种拦截。扣分影响优先级和互斥候选取舍，保留原始指标及达标数量。家族折算命中按每次双达标贡献 (100 − 扣分) / 100 计算。PPA 另核平台调用次数，SUPER 保留独立限制。
+常规 Alpha 按单条表达式的不同算子计数，归并符号别名，排除 ts_backfill、group_backfill。Alpha 中心、筛选、研究推荐、任务反馈与验收共用研究源的规则。默认 5/6/7/8 种分别扣 3/13/20/30 分，超过 8 种拦截。RA（含 ATOM）任务按未舍入分数 ≥65 且通过原验收条件计数。低分保留在候选池，可按 RA 总分筛选、排序和人工审核。家族折算命中按每次双达标贡献 (100 − 扣分) / 100 计算。PPA 另核平台调用次数，SUPER 保留独立限制。
 
 升级前同步兼容的研究源（tools/lib/simulation_guard.py 提供 genius_ops、operator_penalty；project_policy.json 配置 ra_operator_penalty），再构建前端并重启服务。首次同步重算历史计数，迁移期间列表按表达式只读计算，平台原始回执保留。
 
